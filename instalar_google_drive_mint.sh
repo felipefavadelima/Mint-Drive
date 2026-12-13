@@ -485,6 +485,32 @@ def _start_account(slug):
     return "Conta montada. A conexão com Google será verificada pelo painel."
 
 
+def prepare_accounts():
+    failures = []
+    accounts = list_accounts()
+    for account in accounts:
+        slug = account["slug"]
+        label = account.get("label", slug)
+        if account.get("config_error"):
+            failures.append(f"{label}: {account['config_error']}")
+            continue
+        try:
+            if not managed_mount(account):
+                start_account(slug)
+        except (DriveError, OSError) as exc:
+            failures.append(f"{label}: não foi possível montar. {exc}")
+            continue
+        try:
+            probe_account(slug)
+        except (DriveError, OSError) as exc:
+            failures.append(f"{label}: {exc}")
+    if failures:
+        return "Algumas contas precisam de atenção:\n" + "\n".join(failures)
+    if not accounts:
+        return "Nenhuma conta configurada. Use Adicionar conta Google para começar."
+    return "Montagens prontas. Consulte a coluna Conexão para ver o resultado da verificação."
+
+
 def open_account(slug):
     c = load_settings(slug)
     if not managed_mount(c):
@@ -1288,6 +1314,9 @@ class MintDriveApplication(Gtk.Application):
             return 0
         first = self._initial_command
         self._initial_command = False
+        if first:
+            self._action("__startup__", "Preparando montagens e verificando a conexão",
+                         lambda _: core.prepare_accounts())
         if "--background" in args and first:
             self.background_requested = True
             if self.indicator is None and self.legacy_icon is None:
@@ -1599,7 +1628,7 @@ class MintDriveApplication(Gtk.Application):
         slug = self._selected_slug()
         for button in self.buttons:
             button.set_sensitive(bool(slug) and slug not in self.running_actions
-                                 and "__shutdown__" not in self.running_actions)
+                                 and not self._mount_batch_in_progress())
         if not slug:
             self.detail_label.set_text("Selecione uma conta. Use Adicionar conta Google para conectar outra conta.")
             self.path_label.set_text("")
@@ -1618,14 +1647,18 @@ class MintDriveApplication(Gtk.Application):
         if slug:
             self._action(slug, title, operation, **kwargs)
 
+    def _mount_batch_in_progress(self):
+        return "__startup__" in self.running_actions or "__shutdown__" in self.running_actions
+
     def _action(self, slug, title, operation, show_success=False, text_title=None):
-        if "__shutdown__" in self.running_actions:
+        if self._mount_batch_in_progress():
             return
         if slug in self.running_actions:
             self._message("Já existe uma operação em andamento para esta conta.")
             return
         self.running_actions[slug] = title
-        self.operation_label.set_text(f"{self.accounts.get(slug, {}).get('label', slug)}: {title}…")
+        label = self.accounts.get(slug, {}).get("label", slug)
+        self.operation_label.set_text(f"{title}…" if slug == "__startup__" else f"{label}: {title}…")
         self._update_details()
         self._update_tray_state()
 
@@ -1662,7 +1695,7 @@ class MintDriveApplication(Gtk.Application):
         # Global operations are short launches (terminal or browser), but they
         # remain off the GTK thread in case the desktop launcher blocks.
         key = "__global__"
-        if key in self.running_actions or "__shutdown__" in self.running_actions:
+        if key in self.running_actions or self._mount_batch_in_progress():
             return
         self.running_actions[key] = title
         self.operation_label.set_text(title + "…")
@@ -1922,7 +1955,7 @@ class MintDriveApplication(Gtk.Application):
             parent.set_label(self.accounts[slug].get("label", slug) + " — " + message)
             state_item.set_tooltip_text(status.get("detail", ""))
             for item in self.account_menu_actions.get(slug, ()):
-                item.set_sensitive(slug not in self.running_actions and "__shutdown__" not in self.running_actions)
+                item.set_sensitive(slug not in self.running_actions and not self._mount_batch_in_progress())
             attention |= status.get("state") in ("error", "warning", "offline", "failed", "blocked")
             active |= bool(status.get("queued") or status.get("uploading"))
         icon = core.google_drive_icon(transferring=True) if active else ("dialog-warning" if attention else core.google_drive_icon())
@@ -2100,7 +2133,7 @@ A versão do Rclone fixada neste pacote é **1.76.1**, usada nos testes. O arqui
 
 Antes de substituir o programa, o instalador executa um teste descartável, inteiramente local, de FUSE, leitura e escrita via cache, envio ao destino local, autenticação do controle por socket Unix e proteção da pasta desmontada. Não usa a conta Google nem cria arquivos na nuvem nesse teste. Se o pré-teste falhar, o programa anterior não é substituído; as dependências APT já instaladas permanecem.
 
-Ao terminar, o menu do instalador permite adicionar uma conta ou abrir o painel. No menu de aplicativos do Mint, procure **Mint Drive**. O painel também inicia no login. Caso o ambiente não disponibilize bandeja compatível, a janela continua acessível.
+Ao terminar, o menu do instalador permite adicionar uma conta ou abrir o painel. No menu de aplicativos do Mint, procure **Mint Drive**. O painel também inicia no login por padrão. Ao iniciar o Mint Drive, as contas configuradas que estiverem paradas são montadas e a conexão com o Google é verificada em segundo plano. Caso o ambiente não disponibilize bandeja compatível, a janela continua acessível.
 
 ## Autorizar a primeira conta
 
@@ -2198,13 +2231,13 @@ Se uma conta não montar, consulte Diagnóstico. Token inválido pode exigir rec
 
 Os relatórios omitem linhas que aparentam conter credenciais, mas podem mostrar nomes e caminhos de arquivos. Revise o diagnóstico antes de compartilhá-lo.
 
-Para interromper o início automático de uma conta, primeiro desmonte pelo painel. Depois execute:
+Para impedir a montagem automática de uma conta no login, desative a abertura automática do Mint Drive em Configurações, desmonte a conta pelo painel e execute:
 
 ```bash
 systemctl --user disable mint-drive@pessoal.service
 ```
 
-Isso preserva o perfil, o cache e os dados remotos. Para voltar a ativá-lo no login, use `systemctl --user enable mint-drive@pessoal.service`. O botão Iniciar monta a conta na sessão atual. Não há exclusão automática de contas/cache nem desinstalação destrutiva.
+Isso preserva o perfil, o cache e os dados remotos. Para voltar a ativá-lo no login, use `systemctl --user enable mint-drive@pessoal.service`. O botão Iniciar monta a conta na sessão atual. Abrir o Mint Drive em um novo processo também tenta montar todas as contas configuradas. Não há exclusão automática de contas/cache nem desinstalação destrutiva.
 
 ## Limites e validação
 
