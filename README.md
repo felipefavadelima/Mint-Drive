@@ -1,4 +1,4 @@
-# Mint Drive
+# Mint Drive 2.1.0
 
 **O Mint Drive foi criado para aproximar ao máximo, no Linux Mint, a experiência de uso do Google Drive para computador no modo de streaming.** Você abre as pastas no Nemo, baixa os arquivos conforme o uso e acompanha as transferências pelo ícone da bandeja. O painel permite gerenciar várias contas, cada uma com sua própria pasta e cache local.
 

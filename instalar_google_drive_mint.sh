@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Mint Drive 2.0.0 — instalador independente para Linux Mint.
+# Mint Drive 2.1.0 — instalador independente para Linux Mint.
 # Execute SEM sudo. Fontes legíveis incorporados; nenhuma credencial embutida.
 set -Eeuo pipefail
 umask 077
@@ -74,7 +74,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
-VERSION = "2.0.0"
+VERSION = "2.1.0"
 APP_ID = "io.github.MintDrive.Client"
 HOME = Path.home()
 APP = HOME / ".local/share/mint-drive"
@@ -160,6 +160,8 @@ def load_settings(slug):
     if not 1 <= value["size"] <= 99999:
         raise DriveError("Limite de cache inválido.")
     value.setdefault("label", slug)
+    if not isinstance(value["label"], str) or not value["label"].strip():
+        raise DriveError(f"Nome de exibição inválido no perfil {slug}.")
     value.setdefault("min_free", 50)
     value.setdefault("schema", 1)
     value["slug"] = slug
@@ -335,10 +337,15 @@ def prepare_mount(c):
     path.mkdir(parents=True, exist_ok=True, mode=0o700)
     if path.stat().st_uid != os.getuid():
         raise DriveError("Ponto de montagem pertence a outro usuário.")
-    path.chmod(0o700)
     if any(path.iterdir()):
         raise DriveError(f"Há arquivos locais em {path}. Mova-os para outra pasta antes de iniciar. Nada foi apagado ou ocultado.")
-    return os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fchmod(fd, 0o700)
+        return fd
+    except OSError:
+        os.close(fd)
+        raise
 
 
 def mount_arguments(c):
@@ -455,6 +462,8 @@ def safe_stop(slug):
             raise DriveError("Não foi possível verificar os programas usando a pasta.")
         time.sleep(WRITE_BACK + 1)
         _clean_queue(slug)
+        if not managed_mount(c):
+            raise DriveError("A montagem mudou durante a verificação. Confira o estado da unidade.")
         # Kernel must accept a normal unmount: never lazy or force here.
         result = run(["fusermount3", "-u", "--", c["mount"]], timeout=15, check=False)
         if result.returncode:
@@ -482,6 +491,9 @@ def _start_account(slug):
     systemctl("start", slug)
     if not managed_mount(load_settings(slug)):
         raise DriveError("O serviço iniciou, mas a montagem ainda não está pronta. Consulte o diagnóstico.")
+    with PROBE_LOCK:
+        if not PROBES.get(slug, {}).get("busy"):
+            PROBES.pop(slug, None)
     return "Conta montada. A conexão com Google será verificada pelo painel."
 
 
@@ -500,15 +512,12 @@ def prepare_accounts():
         except (DriveError, OSError) as exc:
             failures.append(f"{label}: não foi possível montar. {exc}")
             continue
-        try:
-            probe_account(slug)
-        except (DriveError, OSError) as exc:
-            failures.append(f"{label}: {exc}")
+        _auto_probe(slug)
     if failures:
         return "Algumas contas precisam de atenção:\n" + "\n".join(failures)
     if not accounts:
         return "Nenhuma conta configurada. Use Adicionar conta Google para começar."
-    return "Montagens prontas. Consulte a coluna Conexão para ver o resultado da verificação."
+    return "Montagens prontas. Acompanhe a verificação na coluna Conexão."
 
 
 def open_account(slug):
@@ -551,6 +560,8 @@ def _probe(slug):
     except Exception as exc:
         with PROBE_LOCK:
             PROBES[slug] = dict(online=False, checked=time.monotonic(), busy=False, message="Conexão não confirmada")
+        if isinstance(exc, DriveError):
+            raise
         raise DriveError("Conexão não confirmada. Verifique internet, autorização e diagnóstico.") from exc
     finally:
         if jobid is not None:
@@ -693,11 +704,12 @@ def offline_copy(slug, relative, destination):
     c = load_settings(slug)
     relative = str(relative).strip()
     parts = relative.split("/")
-    if not relative or relative.startswith("/") or ".." in parts or "\x00" in relative or relative in (".", "/"):
+    if not relative or relative.startswith("/") or ".." in parts or "\x00" in relative or not Path(relative).parts:
         raise DriveError("Selecione uma pasta ou arquivo específico dentro do Drive, sem caminho absoluto nem '..'.")
     dest = Path(destination).expanduser().absolute()
     # Resolve local destination, but do not traverse a remote mount to validate it.
-    for account in list_accounts():
+    accounts = list_accounts()
+    for account in accounts:
         for key in ("mount", "cache"):
             if account.get(key) and _inside(dest, Path(account[key])):
                 raise DriveError("Escolha um destino local fora dos Drives e dos caches.")
@@ -705,9 +717,14 @@ def offline_copy(slug, relative, destination):
     for parent in (APP, BASE, DATA, HOME / "GoogleDrive"):
         if _inside(dest, parent.resolve()):
             raise DriveError("Escolha uma pasta independente fora dos diretórios do aplicativo.")
-    for account in list_accounts():
-        if account.get("mount") and _inside(dest, Path(account["mount"]).absolute()):
-            raise DriveError("O destino aponta para uma montagem do Drive.")
+    for account in accounts:
+        for key in ("mount", "cache"):
+            if not account.get(key):
+                continue
+            path = Path(account[key])
+            protected = path.parent.resolve() / path.name if key == "mount" else path.resolve()
+            if _inside(dest, protected):
+                raise DriveError("O destino aponta para uma montagem ou cache do Drive.")
     # Copy to a new child, so existing local work can never be overwritten.
     dest.mkdir(parents=True, exist_ok=True)
     if not dest.is_dir():
@@ -873,9 +890,9 @@ def add_account():
 
 
 def reconnect_account(slug):
-    c = load_settings(slug)
-    folder = BASE / slug
+    folder = BASE / valid_slug(slug)
     with lock_file(BASE / ".setup.lock"), lock_file(folder / ".operation.lock"):
+        c = load_settings(slug)
         old_config = folder / "rclone.conf"
         identity = c.get("identity")
         if not identity:
@@ -1291,6 +1308,7 @@ class MintDriveApplication(Gtk.Application):
         self.buttons = []
         self._initial_command = True
         self._poll_timer = None
+        self.refresh_pending = False
 
     def do_startup(self):
         Gtk.Application.do_startup(self)
@@ -1298,8 +1316,7 @@ class MintDriveApplication(Gtk.Application):
         self.hold()
         self._build_window()
         self._build_indicator()
-        self._poll_timer = GLib.timeout_add_seconds(5, self.poll)
-        GLib.timeout_add(50, self.poll)
+        self._poll_timer = GLib.timeout_add_seconds(5, self._periodic_poll)
         GLib.timeout_add_seconds(2, self._check_indicator)
 
     def do_command_line(self, command_line):
@@ -1315,6 +1332,8 @@ class MintDriveApplication(Gtk.Application):
         first = self._initial_command
         self._initial_command = False
         if first:
+            if "--background" in args:
+                self.poll()
             self._action("__startup__", "Preparando montagens e verificando a conexão",
                          lambda _: core.prepare_accounts())
         if "--background" in args and first:
@@ -1437,8 +1456,12 @@ class MintDriveApplication(Gtk.Application):
             ("Desmontar com segurança", lambda *_: self._selected_action("Desmontando", core.safe_stop, show_success=True)),
             ("Reconectar conta", lambda *_: self._reconnect()),
             ("Editar nome da unidade…", lambda *_: self._rename_dialog()),
-            ("Diagnóstico", lambda *_: self._selected_action("Consultando diagnóstico", core.diagnostics_text, text_title="Diagnóstico")),
         ]
+        diagnostic_button = Gtk.Button.new_with_label("Diagnóstico")
+        diagnostic_button.connect("clicked", lambda *_: self._selected_action(
+            "Consultando diagnóstico", core.diagnostics_text, text_title="Diagnóstico"))
+        header.pack_end(diagnostic_button)
+        self.buttons.append(diagnostic_button)
         for index, (label, callback) in enumerate(actions):
             button = Gtk.Button.new_with_label(label)
             button.set_hexpand(True)
@@ -1873,10 +1896,16 @@ class MintDriveApplication(Gtk.Application):
         self._action(slug, "Baixando cópia local",
                      lambda s: core.offline_copy(s, rel, destination), show_success=True)
 
+    def _periodic_poll(self):
+        if not self.poll_busy:
+            self.poll()
+        return not self.shutting_down
+
     def poll(self):
         if self.shutting_down:
             return False
         if self.poll_busy:
+            self.refresh_pending = True
             return True
         self.poll_busy = True
 
@@ -1907,6 +1936,9 @@ class MintDriveApplication(Gtk.Application):
         self.poll_busy = False
         if self.shutting_down:
             return False
+        if self.refresh_pending:
+            self.refresh_pending = False
+            self.poll()
         if error:
             self.operation_label.set_text("Erro ao listar contas: " + error)
             return False
@@ -1921,7 +1953,9 @@ class MintDriveApplication(Gtk.Application):
             count = status.get("queued", 0)
             sending = status.get("uploading", 0)
             online = status.get("online")
-            connection = "Verificada" if online is True else "Sem confirmação" if online is None else "Indisponível"
+            connection = "—"
+            if status.get("mounted"):
+                connection = {True: "Verificada", False: "Sem confirmação", None: "Verificando…"}.get(online, "—")
             limit = status.get("cache_limit")
             # core returns bytes. size is GiB in the persisted account settings.
             if limit is None:
@@ -2113,7 +2147,7 @@ if __name__ == "__main__":
 MINT_DRIVE_PREFLIGHT_SOURCE
 
 cat > "$MINT_DRIVE_STAGE/LEIA-ME_Mint_Drive.md" <<'MINT_DRIVE_GUIDE_SOURCE'
-# Mint Drive 2.0 — Google Drive no Linux Mint
+# Mint Drive 2.1 — Google Drive no Linux Mint
 
 Revisão de 13 de dezembro de 2026. Cliente independente, baseado no Rclone; não é um produto oficial do Google. Objetivo: aproximar o uso cotidiano do modo **streaming** do Google Drive para desktop, com várias contas e cache local persistente.
 
@@ -2300,7 +2334,7 @@ if [[ ${1:-} == '--extract' ]]; then
     printf 'Fontes extraídos para: %s\nNenhum programa foi instalado.\n' "$2"
     exit 0
 fi
-printf '\n%s\n' '=== Mint Drive 2.0 — instalação e atualização ===' 'Dependências ausentes serão instaladas pelo APT; as contas continuam privadas deste usuário.'
+printf '\n%s\n' '=== Mint Drive 2.1 — instalação e atualização ===' 'Dependências ausentes serão instaladas pelo APT; as contas continuam privadas deste usuário.'
 MINT_DRIVE_REQUIRED=(fuse3 curl ca-certificates python3 python3-gi gir1.2-gtk-3.0 xdg-utils psmisc)
 MINT_DRIVE_MISSING=()
 for package in "${MINT_DRIVE_REQUIRED[@]}"; do
