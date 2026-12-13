@@ -54,3 +54,7 @@ bash instalar_google_drive_mint.sh --extract mint-drive-fontes
 ## Privacidade
 
 Os perfis e tokens ficam em `~/.config/mint-drive/`. Não envie ao Git arquivos de configuração da conta, caches, pastas montadas, arquivos JSON de credenciais, segredos OAuth ou relatórios sem revisão. O diagnóstico pode conter nomes e caminhos de arquivos.
+
+## Desenvolvimento
+
+O Mint Drive foi desenvolvido com a ajuda do GPT-6.2 Sol.
