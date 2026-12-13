@@ -41,7 +41,7 @@ O script solicita privilégios via APT se faltarem dependências, verifica o SHA
 
 ## Uso diário
 
-- Na bandeja, o ícone do Google Drive ganha um selo azul quando há envios em andamento ou na fila. Clique no ícone para ver até cinco arquivos enviados recentemente pelo Mint Drive, com a conta de cada arquivo. A lista depende do histórico disponível nas montagens atuais.
+- Na bandeja, o ícone do Google Drive ganha um selo azul quando há envios em andamento ou na fila.
 - **Sair do indicador e desmontar unidades** tenta desmontar todas as contas com segurança. Se houver envios pendentes ou arquivos em uso, o indicador continua aberto indicando quais contas precisam de atenção.
 - **Editar nome da unidade** altera o nome no painel e no atalho gerenciado. O caminho da montagem usa o identificador curto original.
 - Em **Configurações**, escolha se o painel inicia ao entrar na sessão e se os atalhos do Drive aparecem na área de trabalho. O início automático de cada montagem é controlado separadamente pelo serviço de usuário.

@@ -600,33 +600,6 @@ def account_status(slug):
         return value
 
 
-def recent_uploads(slug):
-    transfers = rc(slug, "core/transferred", timeout=2).get("transferred") or []
-    result = []
-    for item in transfers:
-        name = item.get("name")
-        if (not isinstance(name, str) or not name or item.get("error") or item.get("checked")
-                or not str(item.get("dstFs", "")).startswith("drive:")):
-            continue
-        try:
-            completed = dt.datetime.fromisoformat(item["completed_at"])
-            if completed.tzinfo is None or completed.year == 1:
-                continue
-        except (KeyError, TypeError, ValueError):
-            continue
-        result.append((completed, slug, name))
-    return result
-
-
-def latest_uploads(transfers, limit=5):
-    latest = {}
-    for completed, slug, name in transfers:
-        key = (slug, name)
-        if key not in latest or completed > latest[key]:
-            latest[key] = completed
-    return tuple(sorted(latest, key=latest.__getitem__, reverse=True)[:limit])
-
-
 def activity_text(slug):
     current = rc(slug, "core/stats").get("transferring") or []
     done = rc(slug, "core/transferred").get("transferred") or []
@@ -1289,7 +1262,6 @@ class MintDriveApplication(Gtk.Application):
         self.account_menu_labels = {}
         self.account_menu_actions = {}
         self.menu_signature = None
-        self.recent_uploads = ()
         self.buttons = []
         self._initial_command = True
         self._poll_timer = None
@@ -1545,8 +1517,7 @@ class MintDriveApplication(Gtk.Application):
         return item
 
     def _rebuild_tray(self):
-        accounts = tuple((slug, info.get("label", slug)) for slug, info in sorted(self.accounts.items()))
-        signature = (accounts, self.recent_uploads)
+        signature = tuple((slug, info.get("label", slug)) for slug, info in sorted(self.accounts.items()))
         if signature == self.menu_signature:
             return
         self.menu_signature = signature
@@ -1577,18 +1548,6 @@ class MintDriveApplication(Gtk.Application):
             ):
                 account_actions.append(self._tray_item(submenu, label, callback))
             self.account_menu_actions[slug] = account_actions
-        self.tray_menu.append(Gtk.SeparatorMenuItem())
-        self._tray_item(self.tray_menu, "Últimos arquivos enviados")
-        for slug, name in self.recent_uploads:
-            account = self.accounts[slug].get("label", slug)
-            filename = pathlib.PurePosixPath(name).name
-            filename = "".join(ch if ch.isprintable() else " " for ch in filename)
-            if len(filename) > 72:
-                filename = filename[:69] + "…"
-            item = self._tray_item(self.tray_menu, f"{filename} · {account}")
-            item.set_tooltip_text(name)
-        if not self.recent_uploads:
-            self._tray_item(self.tray_menu, "Nenhum envio recente registrado")
         self.tray_menu.append(Gtk.SeparatorMenuItem())
         self._tray_item(self.tray_menu, "Sair do indicador e desmontar unidades",
                         lambda *_: self._quit_requested(unmount=True))
@@ -1892,7 +1851,6 @@ class MintDriveApplication(Gtk.Application):
             error = None
             accounts = []
             statuses = {}
-            transfers = []
             try:
                 accounts = core.list_accounts()
                 for account in accounts:
@@ -1906,18 +1864,13 @@ class MintDriveApplication(Gtk.Application):
                             "message": "Não foi possível consultar o estado",
                             "detail": str(exc), "online": None,
                         }
-                    if statuses[slug].get("mounted"):
-                        try:
-                            transfers.extend(core.recent_uploads(slug))
-                        except (core.DriveError, OSError):
-                            pass
             except Exception as exc:
                 error = str(exc)
-            GLib.idle_add(self._poll_finished, accounts, statuses, error, core.latest_uploads(transfers))
+            GLib.idle_add(self._poll_finished, accounts, statuses, error)
         threading.Thread(target=worker, daemon=True).start()
         return True
 
-    def _poll_finished(self, accounts, statuses, error, recent_uploads=()):
+    def _poll_finished(self, accounts, statuses, error):
         self.poll_busy = False
         if self.shutting_down:
             return False
@@ -1926,7 +1879,6 @@ class MintDriveApplication(Gtk.Application):
             return False
         self.accounts = {item["slug"]: item for item in accounts}
         self.statuses = statuses
-        self.recent_uploads = recent_uploads
         existing = {row[0]: row.iter for row in self.model}
         for slug in list(existing):
             if slug not in self.accounts:
