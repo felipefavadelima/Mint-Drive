@@ -1,6 +1,8 @@
 # Mint Drive
 
-Cliente independente para acessar várias contas do Google Drive no Linux Mint. Usa o Rclone para montar as contas no Nemo e baixar os arquivos conforme o uso.
+**O Mint Drive foi criado para aproximar ao máximo, no Linux Mint, a experiência de uso do Google Drive para computador no modo de streaming.** Você abre as pastas no Nemo, baixa os arquivos conforme o uso e acompanha as transferências pelo ícone da bandeja. O painel permite gerenciar várias contas, cada uma com sua própria pasta e cache local.
+
+É um projeto independente, baseado no Rclone e sem vínculo com o Google. A semelhança está no fluxo de trabalho. Para uso offline, o Mint Drive oferece cópias locais independentes. Edições feitas nessas cópias ficam no computador e precisam ser enviadas manualmente se você quiser atualizar a versão na nuvem.
 
 ## 1. Instale no Linux Mint
 
