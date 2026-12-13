@@ -1,0 +1,11 @@
+.env
+.env.*
+rclone.conf
+settings.json
+client_secret*.json
+credentials*.json
+token*.json
+mint-drive-fontes/
+mint-drive-data/
+GoogleDrive/
+__pycache__/
