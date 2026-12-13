@@ -1,5 +1,6 @@
 """Testes locais do código distribuído pelo instalador."""
 import importlib.util
+import json
 from pathlib import Path
 import subprocess
 import tempfile
@@ -14,7 +15,7 @@ class MintDriveTests(unittest.TestCase):
         cls.addClassCleanup(directory.cleanup)
         source = Path(directory.name) / "source"
         installer = Path(__file__).with_name("instalar_google_drive_mint.sh")
-        subprocess.run(["bash", installer, "--extract", source], check=True)
+        subprocess.run(["bash", installer, "--lang", "pt", "--extract", source], check=True)
         for file in source.glob("*.py"):
             compile(file.read_bytes(), str(file), "exec")
         spec = importlib.util.spec_from_file_location("mint_drive", source / "mint_drive.py")
@@ -69,3 +70,33 @@ class MintDriveTests(unittest.TestCase):
             self.core.prepare_accounts()
             start.assert_called_once_with("other")
             self.assertEqual(probe.call_count, 2)
+
+    def test_desktop_json(self):
+        path = self.root / "desktop client.json"
+        client = {"client_id": "demo.apps.googleusercontent.com", "client_secret": "example"}
+        path.write_text(json.dumps({"installed": client}))
+        self.assertEqual(self.core.read_client_json(str(path)), (client["client_id"], "example"))
+        for invalid in ({"web": client}, {"installed": {}}, None, {"installed": dict(client, client_secret="")}):
+            path.write_text(json.dumps(invalid))
+            with self.assertRaises(self.core.DriveError):
+                self.core.read_client_json(str(path))
+
+    def test_localized_install_and_upgrade(self):
+        installer = Path(__file__).with_name("instalar_google_drive_mint.sh")
+        app = self.root / "app"
+        for lang, title in (("pt", "Instale"), ("en", "Install")):
+            src = self.root / lang
+            subprocess.run(["bash", installer, "--lang", lang, "--extract", src], check=True)
+            (src / "rclone").write_text("fixture")
+            spec = importlib.util.spec_from_file_location("mint_drive", src / "mint_drive.py")
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            self.assertEqual(module.ENGLISH, lang == "en")
+            with patch.multiple(module, HOME=self.root, APP=app, BASE=self.root / "profiles",
+                                UNITS=self.root / "units", run=Mock()):
+                module.install_program(src)
+                self.assertIn(title, (app / "LEIA-ME_Mint_Drive.md").read_text())
+                self.assertTrue((app / "bin/rclone").is_file())
+                self.assertEqual(module.autostart_enabled(), lang == "pt")
+                module.write_autostart(module.desktop_entry(), False)
+                self.assertTrue((self.root / "units/mint-drive@.service").is_file())

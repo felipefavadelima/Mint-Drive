@@ -9,3 +9,9 @@ mint-drive-fontes/
 mint-drive-data/
 GoogleDrive/
 __pycache__/
+*.log
+rclone.conf*
+*oauth*.json
+*secret*.json
+*token*.json
+mint-drive-sources/

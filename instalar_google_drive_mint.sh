@@ -1,39 +1,69 @@
 #!/usr/bin/env bash
-# Mint Drive 2.1.0 — instalador independente para Linux Mint.
+# Mint Drive 2.2.0 — instalador independente para Linux Mint.
 # Execute SEM sudo. Fontes legíveis incorporados; nenhuma credencial embutida.
 set -Eeuo pipefail
 umask 077
 RCLONE_RELEASE='v1.76.1'
 MINT_DRIVE_STAGE=''
+case "${LC_ALL:-${LC_MESSAGES:-${LANG:-pt}}}" in
+    en*) MINT_DRIVE_LANG=en ;;
+    *) MINT_DRIVE_LANG=pt ;;
+esac
+if [[ ${1:-} == --lang ]]; then
+    case "${2:-}" in
+        en|pt) MINT_DRIVE_LANG=$2; shift 2 ;;
+        *) printf '%s\n' 'Use --lang pt | --lang en' >&2; exit 2 ;;
+    esac
+fi
+export MINT_DRIVE_LANG
+message() {
+    if [[ $MINT_DRIVE_LANG == en ]]; then
+        printf '%s\n' "$2"
+    else
+        printf '%s\n' "$1"
+    fi
+}
 cleanup() {
     if [[ -n ${MINT_DRIVE_STAGE:-} && -d $MINT_DRIVE_STAGE ]]; then
         rm -rf -- "$MINT_DRIVE_STAGE"
     fi
 }
 trap cleanup EXIT
-trap 'printf "\nO instalador parou na linha %s. Confira a mensagem acima. Não apague os caches das contas.\n" "$LINENO" >&2' ERR
+install_error() {
+    if [[ $MINT_DRIVE_LANG == en ]]; then
+        printf '\nInstallation stopped at line %s. See the error above. Keep all account caches.\n' "$1" >&2
+    else
+        printf '\nInstalação interrompida na linha %s. Confira o erro acima e preserve os caches.\n' "$1" >&2
+    fi
+}
+trap 'install_error "$LINENO"' ERR
 
 if [[ ${1:-} == '--help' || ${1:-} == '-h' ]]; then
-    printf '%s\n' 'Uso: bash instalar_google_drive_mint.sh' '     bash instalar_google_drive_mint.sh --extract PASTA_NOVA' 'Execute no Terminal do Mint, como seu usuário normal. A opção --extract apenas salva os fontes.'
+    printf '%s\n' 'bash instalar_google_drive_mint.sh [--lang pt|en] [--extract DIR]'
+    message 'Use o Terminal do Mint sem sudo. --extract salva apenas os fontes.' 'Run in the Mint terminal without sudo. --extract only saves the source files.'
     exit 0
 fi
 if [[ ${1:-} == '--extract' ]]; then
-    [[ $# -eq 2 && -n $2 ]] || { printf '%s\n' 'Informe uma pasta nova de destino.' >&2; exit 2; }
-    [[ ! -e $2 && ! -L $2 ]] || { printf '%s\n' 'A pasta de extração já existe; escolha outra.' >&2; exit 2; }
+    [[ $# -eq 2 && -n $2 ]] || { message 'Informe uma pasta nova de destino.' 'Choose a new destination folder.' >&2; exit 2; }
+    [[ ! -e $2 && ! -L $2 ]] || { message 'A pasta de extração já existe; escolha outra.' 'Destination exists. Choose a new folder.' >&2; exit 2; }
 elif [[ $# -ne 0 ]]; then
-    printf '%s\n' 'Opção desconhecida. Use --help.' >&2
+    message 'Opção desconhecida. Use --help.' 'Unknown option. Use --help.' >&2
     exit 2
 else
-    [[ $EUID -ne 0 ]] || { printf '%s\n' 'Execute como usuário normal, sem sudo antes do script.' >&2; exit 1; }
-    [[ -t 0 ]] || { printf '%s\n' 'Abra um Terminal interativo para instalar.' >&2; exit 1; }
-    command -v apt-get >/dev/null || { printf '%s\n' 'Este instalador requer Linux Mint/Ubuntu com APT.' >&2; exit 1; }
+    [[ $EUID -ne 0 ]] || { message 'Execute como usuário normal, sem sudo antes do script.' 'Run as your regular user without sudo.' >&2; exit 1; }
+    [[ -t 0 ]] || { message 'Abra um Terminal interativo para instalar.' 'Open an interactive terminal to install.' >&2; exit 1; }
+    command -v apt-get >/dev/null || { message 'Este instalador requer Linux Mint/Ubuntu com APT.' 'Linux Mint or Ubuntu with APT is required.' >&2; exit 1; }
     if ! command -v systemctl >/dev/null || ! systemctl --user show-environment >/dev/null; then
-        printf '%s\n' 'Não há sessão systemd deste usuário. Entre normalmente no Mint e abra o Terminal.' >&2; exit 1
+        message 'Não há sessão systemd deste usuário. Entre normalmente no Mint e abra o Terminal.' 'User systemd is unavailable. Sign in to Mint and open a terminal.' >&2; exit 1
     fi
-    command -v flock >/dev/null || { printf '%s\n' 'Instale o pacote util-linux antes de continuar.' >&2; exit 1; }
+    if [[ -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} ]]; then
+        message 'Abra o Terminal na sessão gráfica do Mint.' 'Open a terminal in your Mint desktop session.' >&2
+        exit 1
+    fi
+    command -v flock >/dev/null || { message 'Instale o pacote util-linux antes de continuar.' 'Install util-linux first.' >&2; exit 1; }
     mkdir -p -- "$HOME/.config"
     exec {MINT_DRIVE_INSTALL_LOCK}>"$HOME/.config/mint-drive-install.lock"
-    flock -n "$MINT_DRIVE_INSTALL_LOCK" || { printf '%s\n' 'Outro instalador Mint Drive está em execução.' >&2; exit 1; }
+    flock -n "$MINT_DRIVE_INSTALL_LOCK" || { message 'Outro instalador Mint Drive está em execução.' 'Another Mint Drive installer is running.' >&2; exit 1; }
 fi
 MINT_DRIVE_STAGE=$(mktemp -d -t mint-drive-install.XXXXXXXX)
 
@@ -74,7 +104,8 @@ import urllib.parse
 import urllib.request
 import uuid
 
-VERSION = "2.1.0"
+VERSION = "2.2.0"
+ENGLISH = False  # install language
 APP_ID = "io.github.MintDrive.Client"
 HOME = Path.home()
 APP = HOME / ".local/share/mint-drive"
@@ -94,17 +125,17 @@ class DriveError(RuntimeError):
 
 def valid_slug(value):
     if not isinstance(value, str) or not SLUG_RE.fullmatch(value):
-        raise DriveError("Nome da conta inválido. Use letras minúsculas, números, _ ou -, começando por letra (até 32 caracteres).")
+        raise DriveError(("Invalid account name. Start with a lowercase letter and use up to 32 lowercase letters, digits, underscores or hyphens." if ENGLISH else "Nome da conta inválido. Use letras minúsculas, números, _ ou -, começando por letra (até 32 caracteres)."))
     return value
 
 
 def private_dir(path):
     path = Path(path)
     if path.is_symlink():
-        raise DriveError(f"Diretório privado não pode ser link simbólico: {path}")
+        raise DriveError((f"Private directory cannot be a symbolic link: {path}" if ENGLISH else f"Diretório privado não pode ser link simbólico: {path}"))
     path.mkdir(parents=True, exist_ok=True, mode=0o700)
     if path.stat().st_uid != os.getuid() or not path.is_dir():
-        raise DriveError(f"Diretório pertence a outro usuário: {path}")
+        raise DriveError((f"Directory belongs to another user: {path}" if ENGLISH else f"Diretório pertence a outro usuário: {path}"))
     path.chmod(0o700)
     return path
 
@@ -113,7 +144,7 @@ def atomic_write(path, text, mode=0o600):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.is_symlink():
-        raise DriveError(f"Arquivo de configuração não pode ser link: {path}")
+        raise DriveError((f"Configuration file cannot be a symbolic link: {path}" if ENGLISH else f"Arquivo de configuração não pode ser link: {path}"))
     fd, tmp = tempfile.mkstemp(prefix="." + path.name + ".", dir=path.parent)
     try:
         with os.fdopen(fd, "wb") as stream:
@@ -144,29 +175,29 @@ def load_settings(slug):
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
-        raise DriveError(f"Configuração ausente ou inválida para {slug}: {exc}") from exc
+        raise DriveError((f"Missing or invalid configuration for {slug}: {exc}" if ENGLISH else f"Configuração ausente ou inválida para {slug}: {exc}")) from exc
     if not isinstance(value, dict):
-        raise DriveError(f"Configuração inválida para {slug}: era esperado um objeto JSON.")
+        raise DriveError((f"Invalid configuration for {slug}: expected a JSON object." if ENGLISH else f"Configuração inválida para {slug}: era esperado um objeto JSON."))
     for key in ("mount", "cache", "rclone"):
         if not isinstance(value.get(key), str) or not Path(value[key]).is_absolute():
-            raise DriveError(f"Caminho inválido na configuração: {slug}/{key}.")
+            raise DriveError((f"Invalid path in configuration: {slug}/{key}." if ENGLISH else f"Caminho inválido na configuração: {slug}/{key}."))
     try:
         value["size"] = int(value["size"])
         value["min_free"] = int(value.get("min_free", 50))
         if not 1 <= value["min_free"] <= 99999:
-            raise ValueError("reserva inválida")
+            raise ValueError(("invalid reserve" if ENGLISH else "reserva inválida"))
     except (KeyError, TypeError, ValueError) as exc:
-        raise DriveError(f"Configuração de cache inválida no perfil {slug}.") from exc
+        raise DriveError((f"Invalid cache settings for profile {slug}." if ENGLISH else f"Configuração de cache inválida no perfil {slug}.")) from exc
     if not 1 <= value["size"] <= 99999:
-        raise DriveError("Limite de cache inválido.")
+        raise DriveError(("Invalid cache limit." if ENGLISH else "Limite de cache inválido."))
     value.setdefault("label", slug)
     if not isinstance(value["label"], str) or not value["label"].strip():
-        raise DriveError(f"Nome de exibição inválido no perfil {slug}.")
+        raise DriveError((f"Invalid display name in profile {slug}." if ENGLISH else f"Nome de exibição inválido no perfil {slug}."))
     value.setdefault("min_free", 50)
     value.setdefault("schema", 1)
     value["slug"] = slug
     if not isinstance(value.get("password"), str) or not value["password"]:
-        raise DriveError("Credencial do controle local ausente. Execute novamente o instalador.")
+        raise DriveError(("Missing local control credentials. Run the installer again." if ENGLISH else "Credencial do controle local ausente. Execute novamente o instalador."))
     return value
 
 
@@ -192,24 +223,24 @@ def lock_file(path):
         try:
             fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
-            raise DriveError("Outra operação desta conta ou instalação ainda está em andamento.") from exc
+            raise DriveError(("Another account operation or installation is in progress." if ENGLISH else "Outra operação desta conta ou instalação ainda está em andamento.")) from exc
         yield stream
 
 
 def runtime_dir():
     root = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"))
     if not root.is_absolute() or not root.is_dir() or root.is_symlink():
-        raise DriveError("Sessão de usuário indisponível. Entre na sessão gráfica do Mint.")
+        raise DriveError(("User session unavailable. Sign in to the Mint desktop." if ENGLISH else "Sessão de usuário indisponível. Entre na sessão gráfica do Mint."))
     info = root.stat()
     if info.st_uid != os.getuid() or info.st_mode & 0o077:
-        raise DriveError("Diretório da sessão não é privado para este usuário.")
+        raise DriveError(("Session directory is not private to this user." if ENGLISH else "Diretório da sessão não é privado para este usuário."))
     return private_dir(root / "mint-drive")
 
 
 def socket_path(slug):
     path = runtime_dir() / (valid_slug(slug) + ".sock")
     if len(os.fsencode(path)) >= 104:
-        raise DriveError("Caminho de sessão longo demais para socket Unix.")
+        raise DriveError(("Session path is too long for a Unix socket." if ENGLISH else "Caminho de sessão longo demais para socket Unix."))
     return path
 
 
@@ -234,7 +265,7 @@ def rc(slug, method, data=None, timeout=5):
         # HTTPConnection bypasses environment proxy settings.
         conn = http.client.HTTPConnection("127.0.0.1", int(c["port"]), timeout=timeout)
     else:
-        raise DriveError("O serviço da conta não está respondendo.")
+        raise DriveError(("Account service is not responding." if ENGLISH else "O serviço da conta não está respondendo."))
     auth = base64.b64encode(("mintdrive:" + c["password"]).encode()).decode()
     try:
         conn.request("POST", "/" + method, body=json.dumps(data or {}).encode(),
@@ -243,10 +274,10 @@ def rc(slug, method, data=None, timeout=5):
         raw = response.read(4 * 1024 * 1024)
         value = json.loads(raw)
         if response.status != 200 or (method != "job/status" and value.get("error")):
-            raise DriveError(f"Controle local: {method} não concluiu (HTTP {response.status}).")
+            raise DriveError((f"Local control: {method} did not complete (HTTP {response.status})." if ENGLISH else f"Controle local: {method} não concluiu (HTTP {response.status})."))
         return value
     except (OSError, ValueError, http.client.HTTPException) as exc:
-        raise DriveError("Não foi possível consultar o serviço desta conta.") from exc
+        raise DriveError(("Could not reach the account service." if ENGLISH else "Não foi possível consultar o serviço desta conta.")) from exc
     finally:
         conn.close()
 
@@ -279,10 +310,10 @@ def run(command, timeout=30, capture=True, check=True, **kwargs):
         result = subprocess.run(command, timeout=timeout, text=True,
                                 capture_output=capture, **kwargs)
     except subprocess.TimeoutExpired as exc:
-        raise DriveError("A operação demorou mais que o previsto. Consulte o diagnóstico.") from exc
+        raise DriveError(("Operation timed out. Check diagnostics." if ENGLISH else "A operação demorou mais que o previsto. Consulte o diagnóstico.")) from exc
     if check and result.returncode:
         detail = (result.stderr or result.stdout or "").strip()[-1500:] if capture else ""
-        raise DriveError(f"A operação não concluiu (código {result.returncode}). {redact(detail)}")
+        raise DriveError((f"Operation failed (code {result.returncode}). {redact(detail)}" if ENGLISH else f"A operação não concluiu (código {result.returncode}). {redact(detail)}"))
     return result
 
 
@@ -319,26 +350,26 @@ def _rclone_processes(c):
 def prepare_mount(c):
     path = Path(c["mount"])
     if _rclone_processes(c):
-        raise DriveError("Já existe um processo Rclone usando este ponto ou cache. Não será iniciado outro.")
+        raise DriveError(("Rclone is already using this mount point or cache." if ENGLISH else "Já existe um processo Rclone usando este ponto ou cache. Não será iniciado outro."))
     info = mount_info(path)
     if info:
         if not managed_mount(c):
-            raise DriveError("O caminho já contém outra montagem; ela foi preservada.")
+            raise DriveError(("Another volume is mounted here. It was left in place." if ENGLISH else "O caminho já contém outra montagem; ela foi preservada."))
         # Only an orphan owned by this profile may be recovered.
         result = run(["fusermount3", "-u", "--", str(path)], timeout=10, check=False)
         if result.returncode and info["source"] == "mint-drive-" + c["slug"]:
             run(["fusermount3", "-uz", "--", str(path)], timeout=10)
         elif result.returncode:
-            raise DriveError("Montagem antiga ocupada. Feche os programas que a utilizam ou encerre a sessão.")
+            raise DriveError(("Previous mount is busy. Close applications using it or sign out." if ENGLISH else "Montagem antiga ocupada. Feche os programas que a utilizam ou encerre a sessão."))
         if mount_info(path):
-            raise DriveError("Não foi possível recuperar o ponto de montagem.")
+            raise DriveError(("Could not recover the mount point." if ENGLISH else "Não foi possível recuperar o ponto de montagem."))
     if path.is_symlink():
-        raise DriveError("O ponto de montagem não pode ser link simbólico.")
+        raise DriveError(("The mount point cannot be a symbolic link." if ENGLISH else "O ponto de montagem não pode ser link simbólico."))
     path.mkdir(parents=True, exist_ok=True, mode=0o700)
     if path.stat().st_uid != os.getuid():
-        raise DriveError("Ponto de montagem pertence a outro usuário.")
+        raise DriveError(("Mount point belongs to another user." if ENGLISH else "Ponto de montagem pertence a outro usuário."))
     if any(path.iterdir()):
-        raise DriveError(f"Há arquivos locais em {path}. Mova-os para outra pasta antes de iniciar. Nada foi apagado ou ocultado.")
+        raise DriveError((f"Local files found in {path}. Move them elsewhere before starting. All files have been preserved." if ENGLISH else f"Há arquivos locais em {path}. Mova-os para outra pasta antes de iniciar. Nada foi apagado ou ocultado."))
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         os.fchmod(fd, 0o700)
@@ -389,7 +420,7 @@ def mount_account(slug):
             path = socket_path(slug)
             if path.exists():
                 if not stat.S_ISSOCK(path.lstat().st_mode):
-                    raise DriveError("O caminho do controle local está ocupado por outro arquivo.")
+                    raise DriveError(("A file already occupies the local control path." if ENGLISH else "O caminho do controle local está ocupado por outro arquivo."))
                 path.unlink()
             env = rclone_env({"RCLONE_RC_USER": "mintdrive", "RCLONE_RC_PASS": c["password"]})
             env.pop("NOTIFY_SOCKET", None)
@@ -401,7 +432,7 @@ def mount_account(slug):
                     # fd predates the FUSE mount: chmod affects only the hidden
                     # underlying directory, NEVER a directory on Google Drive.
                     os.fchmod(fd, 0o500)
-                    notify_systemd("READY=1\nSTATUS=Google Drive montado")
+                    notify_systemd(("READY=1\nSTATUS=Google Drive mounted" if ENGLISH else "READY=1\nSTATUS=Google Drive montado"))
                     ready = True
                     break
                 if time.monotonic() >= deadline:
@@ -440,9 +471,9 @@ def cleanup_mount(slug):
 def _clean_queue(slug):
     disk = rc(slug, "vfs/stats").get("diskCache")
     if not isinstance(disk, dict) or any(key not in disk for key in ("uploadsQueued", "uploadsInProgress", "erroredFiles")):
-        raise DriveError("Não foi possível verificar a fila de envio. A conta continuará montada.")
+        raise DriveError(("Could not check the upload queue. The drive will stay mounted." if ENGLISH else "Não foi possível verificar a fila de envio. A conta continuará montada."))
     if any(disk[key] for key in ("uploadsQueued", "uploadsInProgress", "erroredFiles")) or disk.get("outOfSpace"):
-        raise DriveError("Há envios pendentes ou erros no cache. Feche os arquivos e aguarde; a conta continuará montada.")
+        raise DriveError(("Pending uploads or cache errors. Close open files and wait. The drive will stay mounted." if ENGLISH else "Há envios pendentes ou erros no cache. Feche os arquivos e aguarde; a conta continuará montada."))
     return disk
 
 
@@ -451,25 +482,25 @@ def safe_stop(slug):
     with lock_file(BASE / slug / ".operation.lock"):
         if not mount_info(c["mount"]):
             systemctl("stop", slug)
-            return "Serviço parado. O cache e a conta foram preservados."
+            return ("Service stopped. Account and cache preserved." if ENGLISH else "Serviço parado. O cache e a conta foram preservados.")
         if not managed_mount(c):
-            raise DriveError("Outro sistema está montado neste caminho. Nada foi alterado.")
+            raise DriveError(("Another filesystem is mounted here." if ENGLISH else "Outro sistema está montado neste caminho. Nada foi alterado."))
         _clean_queue(slug)
         busy = run(["fuser", "-m", "-M", "--", c["mount"]], timeout=10, check=False)
         if busy.returncode == 0 or busy.stdout.strip():
-            raise DriveError("Há arquivos ou uma pasta abertos nesta conta. Feche editores e terminais que usam a pasta e tente novamente.")
+            raise DriveError(("Files or folders are open. Close editors and terminals using this drive and try again." if ENGLISH else "Há arquivos ou uma pasta abertos nesta conta. Feche editores e terminais que usam a pasta e tente novamente."))
         if busy.returncode not in (0, 1):
-            raise DriveError("Não foi possível verificar os programas usando a pasta.")
+            raise DriveError(("Could not check which applications are using this folder." if ENGLISH else "Não foi possível verificar os programas usando a pasta."))
         time.sleep(WRITE_BACK + 1)
         _clean_queue(slug)
         if not managed_mount(c):
-            raise DriveError("A montagem mudou durante a verificação. Confira o estado da unidade.")
+            raise DriveError(("The mount changed during verification. Check drive status." if ENGLISH else "A montagem mudou durante a verificação. Confira o estado da unidade."))
         # Kernel must accept a normal unmount: never lazy or force here.
         result = run(["fusermount3", "-u", "--", c["mount"]], timeout=15, check=False)
         if result.returncode:
-            raise DriveError("A pasta ainda está ocupada. Feche os programas que a usam; a montagem foi mantida.")
+            raise DriveError(("Folder still in use. Close applications using it and try again." if ENGLISH else "A pasta ainda está ocupada. Feche os programas que a usam; a montagem foi mantida."))
         systemctl("stop", slug)
-        return "Conta desmontada após verificar a fila. Arquivos locais de cache preservados."
+        return ("Drive safely unmounted. Local cache retained." if ENGLISH else "Conta desmontada após verificar a fila. Arquivos locais de cache preservados.")
 
 
 def stop_all_accounts():
@@ -490,11 +521,11 @@ def start_account(slug):
 def _start_account(slug):
     systemctl("start", slug)
     if not managed_mount(load_settings(slug)):
-        raise DriveError("O serviço iniciou, mas a montagem ainda não está pronta. Consulte o diagnóstico.")
+        raise DriveError(("Service started but the mount is not ready. Check diagnostics." if ENGLISH else "O serviço iniciou, mas a montagem ainda não está pronta. Consulte o diagnóstico."))
     with PROBE_LOCK:
         if not PROBES.get(slug, {}).get("busy"):
             PROBES.pop(slug, None)
-    return "Conta montada. A conexão com Google será verificada pelo painel."
+    return ("Drive mounted. The dashboard will check connectivity." if ENGLISH else "Conta montada. A conexão com Google será verificada pelo painel.")
 
 
 def prepare_accounts():
@@ -510,20 +541,20 @@ def prepare_accounts():
             if not managed_mount(account):
                 start_account(slug)
         except (DriveError, OSError) as exc:
-            failures.append(f"{label}: não foi possível montar. {exc}")
+            failures.append((f"{label}: could not mount. {exc}" if ENGLISH else f"{label}: não foi possível montar. {exc}"))
             continue
         _auto_probe(slug)
     if failures:
-        return "Algumas contas precisam de atenção:\n" + "\n".join(failures)
+        return ("Some accounts need attention:\n" if ENGLISH else "Algumas contas precisam de atenção:\n") + "\n".join(failures)
     if not accounts:
-        return "Nenhuma conta configurada. Use Adicionar conta Google para começar."
-    return "Montagens prontas. Acompanhe a verificação na coluna Conexão."
+        return ("No accounts yet. Choose Add Google account to get started." if ENGLISH else "Nenhuma conta configurada. Use Adicionar conta Google para começar.")
+    return ("Drives ready. Check the Connection column for results." if ENGLISH else "Montagens prontas. Acompanhe a verificação na coluna Conexão.")
 
 
 def open_account(slug):
     c = load_settings(slug)
     if not managed_mount(c):
-        raise DriveError("A conta não está montada. Clique em Iniciar antes de abrir a pasta.")
+        raise DriveError(("Mount the drive before opening its folder." if ENGLISH else "A conta não está montada. Clique em Iniciar antes de abrir a pasta."))
     subprocess.Popen(["xdg-open", c["mount"]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
@@ -538,7 +569,7 @@ def open_web(slug):
 
 def refresh_account(slug):
     job = rc(slug, "vfs/refresh", {"_async": True})
-    return f"Atualização da pasta raiz solicitada (tarefa {job.get('jobid', 'local')}). Subpastas são atualizadas ao navegar ou pelo monitoramento do Drive."
+    return (f"Root refresh requested (job {job.get('jobid', 'local')}). Subfolders refresh as you browse or when Drive reports changes." if ENGLISH else f"Atualização da pasta raiz solicitada (tarefa {job.get('jobid', 'local')}). Subpastas são atualizadas ao navegar ou pelo monitoramento do Drive.")
 
 
 def _probe(slug):
@@ -550,19 +581,19 @@ def _probe(slug):
             job = rc(slug, "job/status", {"jobid": jobid})
             if job.get("finished"):
                 if job.get("error") or not job.get("success", False):
-                    raise DriveError("Google Drive não confirmou a conexão. Verifique a internet e a autorização da conta.")
-                result = dict(online=True, checked=time.monotonic(), busy=False, message="Conexão com Google verificada")
+                    raise DriveError(("Google Drive could not confirm connectivity. Check your connection and authorization." if ENGLISH else "Google Drive não confirmou a conexão. Verifique a internet e a autorização da conta."))
+                result = dict(online=True, checked=time.monotonic(), busy=False, message=("Google connection verified" if ENGLISH else "Conexão com Google verificada"))
                 with PROBE_LOCK:
                     PROBES[slug] = result
                 return result["message"]
             time.sleep(0.4)
-        raise DriveError("Google Drive não respondeu à verificação no prazo previsto.")
+        raise DriveError(("Google Drive timed out." if ENGLISH else "Google Drive não respondeu à verificação no prazo previsto."))
     except Exception as exc:
         with PROBE_LOCK:
-            PROBES[slug] = dict(online=False, checked=time.monotonic(), busy=False, message="Conexão não confirmada")
+            PROBES[slug] = dict(online=False, checked=time.monotonic(), busy=False, message=("Connection unconfirmed" if ENGLISH else "Conexão não confirmada"))
         if isinstance(exc, DriveError):
             raise
-        raise DriveError("Conexão não confirmada. Verifique internet, autorização e diagnóstico.") from exc
+        raise DriveError(("Connection unconfirmed. Check your network, authorization and diagnostics." if ENGLISH else "Conexão não confirmada. Verifique internet, autorização e diagnóstico.")) from exc
     finally:
         if jobid is not None:
             try:
@@ -574,7 +605,7 @@ def _probe(slug):
 def probe_account(slug):
     with PROBE_LOCK:
         if PROBES.get(slug, {}).get("busy"):
-            return "A verificação da conexão já está em andamento."
+            return ("A connection check is already running." if ENGLISH else "A verificação da conexão já está em andamento.")
         PROBES.setdefault(slug, {})["busy"] = True
     return _probe(slug)
 
@@ -596,19 +627,19 @@ def _auto_probe(slug):
 
 
 def account_status(slug):
-    value = dict(slug=slug, label=slug, mounted=False, state="stopped", message="Conta parada", detail="",
+    value = dict(slug=slug, label=slug, mounted=False, state="stopped", message=("Stopped" if ENGLISH else "Conta parada"), detail="",
                  cache_bytes=0, cache_limit=0, queued=0, uploading=0, in_use=0, errors=0, online=None)
     try:
         c = load_settings(slug)
         value.update(label=c["label"], cache_limit=c["size"] * 1024**3)
         if not managed_mount(c):
-            value["detail"] = "Inicie a conta para acessar os arquivos."
+            value["detail"] = ("Mount this drive to access files." if ENGLISH else "Inicie a conta para acessar os arquivos.")
             return value
         value["mounted"] = True
         v = rc(slug, "vfs/stats")
         disk = v.get("diskCache", {})
         if not all(key in disk for key in ("uploadsQueued", "uploadsInProgress", "bytesUsed", "erroredFiles")):
-            raise DriveError("Estatísticas de cache indisponíveis.")
+            raise DriveError(("Cache statistics unavailable." if ENGLISH else "Estatísticas de cache indisponíveis."))
         counts = dict(queued=int(disk["uploadsQueued"]), uploading=int(disk["uploadsInProgress"]),
                       cache_bytes=int(disk["bytesUsed"]), errors=int(disk["erroredFiles"]), in_use=int(v.get("inUse", 0)))
         value.update(counts)
@@ -618,22 +649,22 @@ def account_status(slug):
             retrying = any(int(item.get("tries", 0)) > 0 for item in queue)
         p = _auto_probe(slug)
         value["online"] = p.get("online")
-        value["detail"] = f"Fila: {counts['queued']} | Enviando: {counts['uploading']} | Erros de cache: {counts['errors']}"
+        value["detail"] = (f"Queue: {counts['queued']} | Uploading: {counts['uploading']} | Cache errors: {counts['errors']}" if ENGLISH else f"Fila: {counts['queued']} | Enviando: {counts['uploading']} | Erros de cache: {counts['errors']}")
         if disk.get("outOfSpace") or counts["errors"]:
-            value.update(state="error", message="Atenção: erro de envio ou espaço insuficiente")
+            value.update(state="error", message=("Warning · upload error or insufficient space" if ENGLISH else "Atenção: erro de envio ou espaço insuficiente"))
         elif retrying:
-            value.update(state="warning", message="Envio falhou · nova tentativa pendente")
+            value.update(state="warning", message=("Upload failed · retry pending" if ENGLISH else "Envio falhou · nova tentativa pendente"))
         elif p.get("online") is False:
-            value.update(state="offline", message="Montado · conexão não confirmada")
+            value.update(state="offline", message=("Mounted · connection unconfirmed" if ENGLISH else "Montado · conexão não confirmada"))
         elif counts["queued"] or counts["uploading"]:
-            value.update(state="busy", message="Enviando alterações" if counts["uploading"] else "Alterações aguardando envio")
+            value.update(state="busy", message=("Uploading changes" if ENGLISH else "Enviando alterações") if counts["uploading"] else ("Changes queued" if ENGLISH else "Alterações aguardando envio"))
         elif p.get("online") is True:
-            value.update(state="ready", message="Conectado · sem envios pendentes conhecidos")
+            value.update(state="ready", message=("Connected · no known pending uploads" if ENGLISH else "Conectado · sem envios pendentes conhecidos"))
         else:
-            value.update(state="checking", message="Montado · verificando conexão")
+            value.update(state="checking", message=("Mounted · checking connection" if ENGLISH else "Montado · verificando conexão"))
         return value
     except Exception as exc:
-        value.update(state="error", message="Conta requer atenção", detail=str(exc))
+        value.update(state="error", message=("Account needs attention" if ENGLISH else "Conta requer atenção"), detail=str(exc))
         return value
 
 
@@ -641,19 +672,19 @@ def activity_text(slug):
     current = rc(slug, "core/stats").get("transferring") or []
     done = rc(slug, "core/transferred").get("transferred") or []
     queue = rc(slug, "vfs/queue").get("queue") or []
-    lines = ["TRANSFERÊNCIAS EM ANDAMENTO"]
+    lines = [("ACTIVE TRANSFERS" if ENGLISH else "TRANSFERÊNCIAS EM ANDAMENTO")]
     lines.extend(f"{x.get('percentage', '?')}%  {x.get('name', '')}" for x in current)
     if not current:
-        lines.append("Nenhuma transferência em andamento informada pelo serviço.")
-    lines.extend(["", "FILA DE ENVIO"])
-    lines.extend(f"{x.get('name', '')} | tentativas: {x.get('tries', 0)}" for x in queue)
+        lines.append(("No active transfers reported." if ENGLISH else "Nenhuma transferência em andamento informada pelo serviço."))
+    lines.extend(["", ("UPLOAD QUEUE" if ENGLISH else "FILA DE ENVIO")])
+    lines.extend((f"{x.get('name', '')} | attempts: {x.get('tries', 0)}" if ENGLISH else f"{x.get('name', '')} | tentativas: {x.get('tries', 0)}") for x in queue)
     if not queue:
-        lines.append("Sem itens na fila. Arquivos ainda abertos podem não aparecer aqui.")
-    lines.extend(["", "HISTÓRICO DESDE O INÍCIO DESTE SERVIÇO"])
+        lines.append(("Queue empty. Open files may not appear yet." if ENGLISH else "Sem itens na fila. Arquivos ainda abertos podem não aparecer aqui."))
+    lines.extend(["", ("HISTORY SINCE SERVICE START" if ENGLISH else "HISTÓRICO DESDE O INÍCIO DESTE SERVIÇO")])
     for x in reversed(done[-40:]):
-        lines.append(f"{x.get('what', 'transferência')} | {x.get('name', '')} | {x.get('error') or 'concluído'}")
+        lines.append((f"{x.get('what', 'transfer')} | {x.get('name', '')} | {x.get('error') or 'complete'}" if ENGLISH else f"{x.get('what', 'transferência')} | {x.get('name', '')} | {x.get('error') or 'concluído'}"))
     if not done:
-        lines.append("Nenhuma transferência registrada.")
+        lines.append(("No transfers recorded." if ENGLISH else "Nenhuma transferência registrada."))
     return "\n".join(lines)
 
 
@@ -661,7 +692,7 @@ def redact(text):
     lines = []
     for line in str(text).splitlines():
         if re.search(r"(?i)(access_token|refresh_token|client_secret|authorization|password|RCLONE_RC_PASS)[\"'\s:=]+", line):
-            lines.append("[linha com credencial omitida]")
+            lines.append(("[credential omitted]" if ENGLISH else "[linha com credencial omitida]"))
         else:
             lines.append(line)
     return "\n".join(lines)
@@ -669,8 +700,8 @@ def redact(text):
 
 def diagnostics_text(slug):
     c = load_settings(slug)
-    lines = [f"Mint Drive {VERSION} | perfil: {slug}", f"Pasta: {c['mount']}", f"Cache: {c['cache']}",
-             "Credenciais e conteúdo de arquivos não são incluídos neste relatório.", ""]
+    lines = [(f"Mint Drive {VERSION} | profile: {slug}" if ENGLISH else f"Mint Drive {VERSION} | perfil: {slug}"), (f"Folder: {c['mount']}" if ENGLISH else f"Pasta: {c['mount']}"), f"Cache: {c['cache']}",
+             ("This report excludes credentials and file contents." if ENGLISH else "Credenciais e conteúdo de arquivos não são incluídos neste relatório."), ""]
     for command in (["systemctl", "--user", "status", "--no-pager", "mint-drive@" + slug + ".service"],
                     ["journalctl", "--user", "-u", "mint-drive@" + slug + ".service", "-n", "60", "--no-pager"]):
         result = run(command, check=False, timeout=15)
@@ -680,7 +711,7 @@ def diagnostics_text(slug):
 
 def launch_terminal(args):
     if not args or args[0] not in ("add", "reconnect", "manage"):
-        raise DriveError("Ação de configuração inválida.")
+        raise DriveError(("Invalid setup action." if ENGLISH else "Ação de configuração inválida."))
     command = ["/usr/bin/python3", str(APP / "mint_drive.py"), *args]
     for name in ("gnome-terminal", "mate-terminal", "xfce4-terminal", "xterm", "x-terminal-emulator"):
         exe = shutil.which(name)
@@ -689,7 +720,7 @@ def launch_terminal(args):
             prefix = [exe, option]
             subprocess.Popen(prefix + command, cwd=HOME)
             return
-    raise DriveError("Abra o Terminal e execute: " + shlex.join(command))
+    raise DriveError(("Open a terminal and run: " if ENGLISH else "Abra o Terminal e execute: ") + shlex.join(command))
 
 
 def _inside(path, parent):
@@ -705,18 +736,18 @@ def offline_copy(slug, relative, destination):
     relative = str(relative).strip()
     parts = relative.split("/")
     if not relative or relative.startswith("/") or ".." in parts or "\x00" in relative or not Path(relative).parts:
-        raise DriveError("Selecione uma pasta ou arquivo específico dentro do Drive, sem caminho absoluto nem '..'.")
+        raise DriveError(("Choose a specific Drive folder or file. Use a relative path without parent references." if ENGLISH else "Selecione uma pasta ou arquivo específico dentro do Drive, sem caminho absoluto nem '..'."))
     dest = Path(destination).expanduser().absolute()
     # Resolve local destination, but do not traverse a remote mount to validate it.
     accounts = list_accounts()
     for account in accounts:
         for key in ("mount", "cache"):
             if account.get(key) and _inside(dest, Path(account[key])):
-                raise DriveError("Escolha um destino local fora dos Drives e dos caches.")
+                raise DriveError(("Choose a local folder outside your drives and caches." if ENGLISH else "Escolha um destino local fora dos Drives e dos caches."))
     dest = dest.resolve()
     for parent in (APP, BASE, DATA, HOME / "GoogleDrive"):
         if _inside(dest, parent.resolve()):
-            raise DriveError("Escolha uma pasta independente fora dos diretórios do aplicativo.")
+            raise DriveError(("Choose a folder outside the application directories." if ENGLISH else "Escolha uma pasta independente fora dos diretórios do aplicativo."))
     for account in accounts:
         for key in ("mount", "cache"):
             if not account.get(key):
@@ -724,11 +755,11 @@ def offline_copy(slug, relative, destination):
             path = Path(account[key])
             protected = path.parent.resolve() / path.name if key == "mount" else path.resolve()
             if _inside(dest, protected):
-                raise DriveError("O destino aponta para uma montagem ou cache do Drive.")
+                raise DriveError(("Destination points to a Drive mount or cache." if ENGLISH else "O destino aponta para uma montagem ou cache do Drive."))
     # Copy to a new child, so existing local work can never be overwritten.
     dest.mkdir(parents=True, exist_ok=True)
     if not dest.is_dir():
-        raise DriveError("O destino da cópia precisa ser uma pasta local.")
+        raise DriveError(("Choose a local folder as the destination." if ENGLISH else "O destino da cópia precisa ser uma pasta local."))
     stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
     output = dest / ("Drive_" + slug + "_" + stamp + "_" + uuid.uuid4().hex[:6])
     output.mkdir(mode=0o700)
@@ -738,9 +769,9 @@ def offline_copy(slug, relative, destination):
                    "--drive-export-formats", "docx,xlsx,pptx,svg,pdf", "--create-empty-src-dirs", "--log-level", "NOTICE", "--stats", "30s"]
         result = subprocess.run(command, stdout=stream, stderr=stream, text=True, env=rclone_env())
     if result.returncode:
-        raise DriveError(f"Cópia não concluída. Os arquivos já baixados e o registro foram preservados em {output}.")
-    atomic_write(output / "LEIA-ME.txt", "Cópia independente baixada do Google Drive.\nAlterações nesta pasta não são enviadas automaticamente.\nDocumentos Google foram exportados; alguns recursos podem não existir no formato exportado.\n")
-    return f"Cópia concluída em {output}. Alterações locais nesta cópia não retornam automaticamente ao Drive."
+        raise DriveError((f"Copy incomplete. Downloaded files and the log are in {output}." if ENGLISH else f"Cópia não concluída. Os arquivos já baixados e o registro foram preservados em {output}."))
+    atomic_write(output / "LEIA-ME.txt", ("Independent copy from Google Drive.\nLocal changes are not uploaded automatically.\nExported Google documents may lose some features.\n" if ENGLISH else "Cópia independente baixada do Google Drive.\nAlterações nesta pasta não são enviadas automaticamente.\nDocumentos Google foram exportados; alguns recursos podem não existir no formato exportado.\n"))
+    return (f"Copy saved in {output}. Local changes are not uploaded automatically." if ENGLISH else f"Cópia concluída em {output}. Alterações locais nesta cópia não retornam automaticamente ao Drive.")
 
 
 def read_remote(path):
@@ -750,14 +781,14 @@ def read_remote(path):
         d = dict(parser["drive"])
         token = json.loads(d["token"])
         if d.get("type") != "drive" or d.get("scope", "drive") != "drive" or not token.get("refresh_token") or not token.get("access_token"):
-            raise ValueError("tipo, escopo ou token")
+            raise ValueError(("type, scope or token" if ENGLISH else "tipo, escopo ou token"))
         if not d.get("client_id") or not d.get("client_secret"):
-            raise ValueError("OAuth próprio ausente")
+            raise ValueError(("missing OAuth client" if ENGLISH else "OAuth próprio ausente"))
         if any(d.get(key, "").strip() for key in ("service_account_file", "service_account_credentials", "impersonate")):
-            raise ValueError("este cliente usa login OAuth pessoal, sem substituição por conta de serviço")
+            raise ValueError(("this client requires a personal OAuth login" if ENGLISH else "este cliente usa login OAuth pessoal, sem substituição por conta de serviço"))
         return d
     except (KeyError, ValueError, configparser.Error) as exc:
-        raise DriveError("Autorização incompleta. Use OAuth próprio, remote drive, acesso completo e arquivo sem senha interativa.") from exc
+        raise DriveError(("Incomplete authorization. Use your own OAuth client, a drive remote with full access and a configuration without an interactive password." if ENGLISH else "Autorização incompleta. Use OAuth próprio, remote drive, acesso completo e arquivo sem senha interativa.")) from exc
 
 
 def verify_remote(config, executable):
@@ -765,7 +796,7 @@ def verify_remote(config, executable):
     result = run([str(executable), "--config", str(config), "about", "drive:", "--json", "--retries", "1",
                   "--low-level-retries", "1", "--contimeout", "8s", "--timeout", "15s"], timeout=35, check=False, env=rclone_env())
     if result.returncode:
-        raise DriveError("Não foi possível acessar o Google Drive. Confira a autorização, a API Drive habilitada e a conexão; a configuração anterior foi preservada.")
+        raise DriveError(("Could not access Drive. Check authorization, network and Drive API activation. Previous settings preserved." if ENGLISH else "Não foi possível acessar o Google Drive. Confira a autorização, a API Drive habilitada e a conexão; a configuração anterior foi preservada."))
     d = read_remote(config)  # rclone may have refreshed the access token.
     access = json.loads(d["token"])["access_token"]
     request = urllib.request.Request("https://www.googleapis.com/drive/v3/about?fields=user(permissionId,emailAddress,displayName,me)",
@@ -774,10 +805,10 @@ def verify_remote(config, executable):
         with urllib.request.urlopen(request, timeout=15) as response:
             identity = json.load(response)["user"]
         if identity.get("me") is not True or not identity.get("permissionId"):
-            raise ValueError("identidade ausente")
+            raise ValueError(("missing identity" if ENGLISH else "identidade ausente"))
         return identity
     except Exception as exc:
-        raise DriveError("A conta respondeu, mas sua identidade não pôde ser validada. Nenhuma configuração ativa foi substituída.") from exc
+        raise DriveError(("Could not verify the account identity. Existing settings preserved." if ENGLISH else "A conta respondeu, mas sua identidade não pôde ser validada. Nenhuma configuração ativa foi substituída.")) from exc
 
 
 def same_identity(old, new):
@@ -793,6 +824,24 @@ def _ask(prompt, default=None):
     return value or default or ""
 
 
+def read_client_json(path):
+    file = Path(path.strip().strip("\"'")).expanduser()
+    try:
+        if not file.is_file() or file.stat().st_size > 1024 * 1024:
+            raise ValueError
+        client = json.loads(file.read_text(encoding="utf-8-sig"))["installed"]
+        client_id = client["client_id"]
+        secret = client["client_secret"]
+        if not isinstance(client_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]+\.apps\.googleusercontent\.com", client_id):
+            raise ValueError
+        if not isinstance(secret, str) or not secret or not secret.isprintable() or any(ch.isspace() for ch in secret):
+            raise ValueError
+        return client_id, secret
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise DriveError("Check the file path and use the JSON for a Desktop app client." if ENGLISH else
+                         "Confira o caminho e use o JSON de um cliente do tipo App para computador.") from exc
+
+
 def _oauth_settings():
     available = []
     for c in list_accounts():
@@ -802,47 +851,72 @@ def _oauth_settings():
         except DriveError:
             pass
     if available:
-        print("Você pode reutilizar o aplicativo OAuth de uma conta já configurada; o login Google será independente.")
+        print(("You can reuse an existing OAuth client. Each account signs in separately." if ENGLISH else "Você pode reutilizar o aplicativo OAuth de uma conta já configurada; o login Google será independente."))
         for index, (slug, _) in enumerate(available, 1):
-            print(f"  {index}. Aplicativo OAuth de {slug}")
-        choice = _ask("Número para reutilizar ou 0 para criar/informar outro", "1")
-        if choice.isdigit() and 1 <= int(choice) <= len(available):
+            print((f"  {index}. OAuth client from {slug}" if ENGLISH else f"  {index}. Aplicativo OAuth de {slug}"))
+        choice = _ask(("Enter its number to reuse it or 0 for a different client" if ENGLISH else "Número para reutilizar ou 0 para criar/informar outro"), "1")
+        if re.fullmatch(r"[0-9]{1,5}", choice) and 1 <= int(choice) <= len(available):
             d = available[int(choice) - 1][1]
             return d["client_id"], d["client_secret"]
-    print("\nCrie um OAuth Client ID do tipo Desktop app, habilite a Google Drive API e configure o consentimento.")
-    print("Aplicativo externo em Testing pode expirar a autorização em sete dias. Contas institucionais seguem as regras do administrador.")
-    print("Instruções oficiais: " + OAUTH_HELP)
+    print(("\nCreate a Desktop app OAuth client, enable the Google Drive API and configure consent." if ENGLISH else "\nCrie um OAuth Client ID do tipo Desktop app, habilite a Google Drive API e configure o consentimento."))
+    print(("External apps in Testing may require reauthorization after seven days. Organization policies apply." if ENGLISH else "Aplicativo externo em Testing pode expirar a autorização em sete dias. Contas institucionais seguem as regras do administrador."))
+    print(("Official instructions: " if ENGLISH else "Instruções oficiais: ") + OAUTH_HELP)
+    print("In Testing, add this account under Audience → Test users first." if ENGLISH else
+          "Em teste, adicione primeiro a conta em Público-alvo → Usuários de teste.")
+    print("https://console.cloud.google.com/auth/clients")
+    print("Setup guide:" if ENGLISH else "Guia de configuração:", APP / "LEIA-ME_Mint_Drive.md")
+    while True:
+        path = _ask("Desktop OAuth JSON path (Enter for manual input)" if ENGLISH else
+                    "Caminho do JSON OAuth para computador (Enter para digitar manualmente)")
+        if not path:
+            break
+        try:
+            return read_client_json(path)
+        except DriveError as exc:
+            print(exc, file=sys.stderr)
     client_id = _ask("Client ID").strip()
-    if not client_id.endswith(".apps.googleusercontent.com") or any(x.isspace() for x in client_id):
-        raise DriveError("Client ID não parece ser um ID OAuth do Google.")
-    secret = getpass.getpass("Client Secret (entrada oculta): ").strip()
-    if not secret:
-        raise DriveError("Client Secret vazio.")
+    if not re.fullmatch(r"[A-Za-z0-9_-]+\.apps\.googleusercontent\.com", client_id):
+        raise DriveError(("Invalid Google OAuth client ID." if ENGLISH else "Client ID não parece ser um ID OAuth do Google."))
+    secret = getpass.getpass(("Client secret (hidden input): " if ENGLISH else "Client Secret (entrada oculta): ")).strip()
+    if not secret or not secret.isprintable() or any(ch.isspace() for ch in secret):
+        raise DriveError(("Check the client secret." if ENGLISH else "Confira a chave secreta."))
     return client_id, secret
 
 
 def _authorize(config, executable):
-    print("\nO Rclone abrirá o navegador. Escolha cuidadosamente a conta Google para este perfil.")
-    print("Se perguntar sobre navegador local, responda Sim. Para Meu Drive, responda Não a Shared Drive.")
+    print(("\nRclone will open your browser. Choose the Google account for this profile." if ENGLISH else "\nO Rclone abrirá o navegador. Escolha cuidadosamente a conta Google para este perfil."))
+    print(("Use the local browser when asked. For My Drive, answer No to Shared Drive." if ENGLISH else "Se perguntar sobre navegador local, responda Sim. Para Meu Drive, responda Não a Shared Drive."))
     result = run([str(executable), "--config", str(config), "config", "reconnect", "drive:"],
                  timeout=None, capture=False, check=False, env=rclone_env())
     if result.returncode:
-        raise DriveError("Autorização cancelada ou não concluída; nenhuma conta ativa foi alterada.")
+        raise DriveError(("Authorization canceled or incomplete. Existing accounts preserved." if ENGLISH else "Autorização cancelada ou não concluída; nenhuma conta ativa foi alterada."))
 
 
 def add_account():
     with lock_file(BASE / ".setup.lock"):
-        slug = valid_slug(_ask("Nome curto da nova conta (pessoal, usp, pesquisa)", "pessoal" if not list_accounts() else "conta2"))
-        folder = BASE / slug
-        if (folder / "settings.json").exists():
-            raise DriveError("Esse perfil já existe. Use Reconectar ou escolha outro nome para a nova conta.")
+        used = {item["slug"] for item in list_accounts()}
+        default = "personal" if ENGLISH else "pessoal"
+        number = 2
+        while default in used:
+            default = ("account" if ENGLISH else "conta") + str(number)
+            number += 1
+        while True:
+            try:
+                slug = valid_slug(_ask("Short name (lowercase, no spaces)" if ENGLISH else
+                                       "Nome curto (minúsculas, sem espaços)", default))
+                folder = BASE / slug
+                if (folder / "settings.json").exists():
+                    raise DriveError("Name already in use." if ENGLISH else "Nome já utilizado.")
+                break
+            except DriveError as exc:
+                print(exc, file=sys.stderr)
         private_dir(folder)
-        label = _ask("Nome exibido no painel", slug)
+        label = _ask(("Display name" if ENGLISH else "Nome exibido no painel"), slug)
         if len(label) > 100 or any(ord(ch) < 32 for ch in label):
-            raise DriveError("Nome exibido inválido.")
-        amount = _ask("Limite desejado de cache em GiB (não será reservado antecipadamente)", "200")
-        if not amount.isdigit() or not 1 <= int(amount) <= 99999:
-            raise DriveError("Informe um número inteiro entre 1 e 99999.")
+            raise DriveError(("Invalid display name." if ENGLISH else "Nome exibido inválido."))
+        amount = _ask(("Cache limit in GiB (space is not allocated upfront)" if ENGLISH else "Limite desejado de cache em GiB (não será reservado antecipadamente)"), "200")
+        if not re.fullmatch(r"[0-9]{1,5}", amount) or int(amount) < 1:
+            raise DriveError(("Enter a whole number between 1 and 99999." if ENGLISH else "Informe um número inteiro entre 1 e 99999."))
         executable = APP / "bin/rclone"
         client_id, secret = _oauth_settings()
         fd, temporary = tempfile.mkstemp(prefix=".authorize-", suffix=".conf", dir=folder)
@@ -856,23 +930,23 @@ def add_account():
             staged.chmod(0o600)
             _authorize(staged, executable)
             identity = verify_remote(staged, executable)
-            print("Conta autorizada: " + identity.get("emailAddress", identity.get("displayName", slug)))
+            print(("Authorized account: " if ENGLISH else "Conta autorizada: ") + identity.get("emailAddress", identity.get("displayName", slug)))
             root = read_remote(staged)
             for c in list_accounts():
                 if same_identity(c.get("identity", {}), identity):
                     other = read_remote(BASE / c["slug"] / "rclone.conf")
                     if same_root(other, root):
-                        raise DriveError(f"Essa conta e raiz já estão no perfil {c['slug']}. Use esse perfil; uma segunda montagem simultânea aumenta conflitos.")
+                        raise DriveError((f"This account and root are already in profile {c['slug']}. Use that profile to avoid conflicting mounts." if ENGLISH else f"Essa conta e raiz já estão no perfil {c['slug']}. Use esse perfil; uma segunda montagem simultânea aumenta conflitos."))
             mount_parent = HOME / "GoogleDrive"
             mount_parent.mkdir(parents=True, exist_ok=True)
             mount = mount_parent.resolve() / slug
             cache = DATA / slug / "cache"
             private_dir(cache)
             if mount_info(mount) or mount.is_symlink():
-                raise DriveError("O caminho proposto já é um link ou montagem.")
+                raise DriveError(("The proposed path is already a link or mount." if ENGLISH else "O caminho proposto já é um link ou montagem."))
             mount.mkdir(parents=True, exist_ok=True, mode=0o700)
             if any(mount.iterdir()):
-                raise DriveError("O ponto de montagem contém arquivos locais. Eles foram preservados.")
+                raise DriveError(("The mount point contains local files. Move them before mounting." if ENGLISH else "O ponto de montagem contém arquivos locais. Eles foram preservados."))
             mount.chmod(0o500)
             disk = shutil.disk_usage(cache)
             reserve = min(50, max(2, int(disk.total / 1024**3 * 0.02)))
@@ -885,8 +959,8 @@ def add_account():
             staged.unlink(missing_ok=True)
         systemctl("enable", slug)
         print(start_account(slug))
-        print("Pasta: " + c["mount"])
-        print("Cada conta adicional terá sua própria configuração, cache e serviço.")
+        print(("Folder: " if ENGLISH else "Pasta: ") + c["mount"])
+        print(("Each account has its own configuration, cache and service." if ENGLISH else "Cada conta adicional terá sua própria configuração, cache e serviço."))
 
 
 def reconnect_account(slug):
@@ -902,7 +976,7 @@ def reconnect_account(slug):
                 c["identity"] = identity
                 save_settings(slug, c)
             except DriveError as exc:
-                raise DriveError("Este perfil antigo não possui identidade registrada e a autorização antiga não pode ser validada. Preserve seu cache. Adicione um perfil com outro nome; a recuperação de envios antigos precisa ser verificada antes de reusar esse cache.") from exc
+                raise DriveError(("Cannot verify the identity of this legacy account. Keep its cache and use a new profile until pending uploads are recovered." if ENGLISH else "Este perfil antigo não possui identidade registrada e a autorização antiga não pode ser validada. Preserve seu cache. Adicione um perfil com outro nome; a recuperação de envios antigos precisa ser verificada antes de reusar esse cache.")) from exc
         fd, temporary = tempfile.mkstemp(prefix=".reconnect-", suffix=".conf", dir=folder)
         os.close(fd)
         staged = Path(temporary)
@@ -912,17 +986,17 @@ def reconnect_account(slug):
             _authorize(staged, c["rclone"])
             new_identity = verify_remote(staged, c["rclone"])
             if not same_identity(identity, new_identity) or not same_root(before, read_remote(staged)):
-                raise DriveError("O login ou a raiz selecionados são diferentes dos originais. A conta e seu cache foram preservados. Use Adicionar conta para o novo login.")
+                raise DriveError(("Account or root differs from the original. Existing data preserved. Use Add Google account for another login." if ENGLISH else "O login ou a raiz selecionados são diferentes dos originais. A conta e seu cache foram preservados. Use Adicionar conta para o novo login."))
             was_mounted = managed_mount(c)
             if was_mounted:
                 # A failed token can prevent draining the queue. Credentials for
                 # the SAME verified account can safely replace the old token,
                 # with cache preserved; explain and require closed applications.
-                print("Feche arquivos e pastas desta conta antes de continuar. O cache será preservado.")
-                _ask("Pressione Enter quando tiver fechado os programas")
+                print(("Close files and folders on this drive before continuing. Cache will be preserved." if ENGLISH else "Feche arquivos e pastas desta conta antes de continuar. O cache será preservado."))
+                _ask(("Press Enter after closing applications" if ENGLISH else "Pressione Enter quando tiver fechado os programas"))
                 result = run(["fusermount3", "-u", "--", c["mount"]], timeout=15, check=False)
                 if result.returncode:
-                    raise DriveError("A pasta ainda está ocupada. Nada foi substituído; feche os programas e reconecte novamente.")
+                    raise DriveError(("Folder still busy. Close applications and reconnect again." if ENGLISH else "A pasta ainda está ocupada. Nada foi substituído; feche os programas e reconecte novamente."))
             systemctl("stop", slug)
             atomic_write(folder / "rclone.conf.before-reconnect", old_config.read_bytes())
             atomic_write(old_config, staged.read_bytes())
@@ -946,7 +1020,7 @@ def add_bookmark(c):
 def desktop_directory():
     path = Path(run(["xdg-user-dir", "DESKTOP"], timeout=5).stdout.strip())
     if not path.is_absolute() or not path.is_dir() or path == HOME:
-        raise DriveError("A área de trabalho não está disponível.")
+        raise DriveError(("Desktop folder unavailable." if ENGLISH else "A área de trabalho não está disponível."))
     return path
 
 
@@ -1012,7 +1086,7 @@ def set_preferences(autostart, show_desktop):
                 dest = desktop / (name if show_desktop else "." + name)
                 if dest != path:
                     if dest.exists() or dest.is_symlink():
-                        raise DriveError(f"Já existe um atalho com esse nome: {dest.name}")
+                        raise DriveError((f"A shortcut already exists with this name: {dest.name}" if ENGLISH else f"Já existe um atalho com esse nome: {dest.name}"))
                     path.rename(dest)
         if show_desktop:
             for c in list_accounts():
@@ -1026,7 +1100,7 @@ def set_preferences(autostart, show_desktop):
                        for p in desktop.glob("Google Drive - *.desktop")):
                     continue
                 if path.exists() or path.is_symlink():
-                    raise DriveError(f"Já existe um atalho com esse nome: {path.name}")
+                    raise DriveError((f"A shortcut already exists with this name: {path.name}" if ENGLISH else f"Já existe um atalho com esse nome: {path.name}"))
                 name = c["label"].replace("\\", "\\\\")
                 entry = (f"[Desktop Entry]\nType=Application\nName=Google Drive - {name}\n"
                          f"{command}\nIcon={google_drive_icon()}\nTerminal=false\n")
@@ -1036,13 +1110,13 @@ def set_preferences(autostart, show_desktop):
         entry = "\n".join(line + " --background" if line.startswith("Exec=") else line
                           for line in entry.splitlines())
         write_autostart(entry, autostart)
-    return "Configurações salvas."
+    return ("Settings saved." if ENGLISH else "Configurações salvas.")
 
 
 def rename_account(slug, label):
     label = label.strip()
     if not label or len(label) > 100 or any(ord(ch) < 32 for ch in label):
-        raise DriveError("Informe um nome entre 1 e 100 caracteres, em uma única linha.")
+        raise DriveError(("Enter a single line of 1 to 100 characters." if ENGLISH else "Informe um nome entre 1 e 100 caracteres, em uma única linha."))
     with lock_file(BASE / ".setup.lock"):
         c = load_settings(slug)
         c["label"] = label
@@ -1061,8 +1135,8 @@ def rename_account(slug, label):
                     updated = [name if line.startswith("Name=") else line for line in lines]
                     atomic_write(shortcut, "\n".join(updated) + "\n", shortcut.stat().st_mode & 0o777)
         except (DriveError, OSError, UnicodeError):
-            return "Nome salvo no Mint Drive. Não foi possível atualizar o atalho da área de trabalho."
-    return "Nome da unidade atualizado."
+            return ("Name saved. The desktop shortcut could not be updated." if ENGLISH else "Nome salvo no Mint Drive. Não foi possível atualizar o atalho da área de trabalho.")
+    return ("Drive name updated." if ENGLISH else "Nome da unidade atualizado.")
 
 
 def desktop_quote(value):
@@ -1075,10 +1149,13 @@ def desktop_quote(value):
 def desktop_entry():
     command = "/usr/bin/python3 " + desktop_quote(APP / "mint_drive_gui.py")
     return (
-        "[Desktop Entry]\nType=Application\nName=Mint Drive\n"
+        ("[Desktop Entry]\nType=Application\nName=Mint Drive\n"
+        "Comment=Manage Google Drive accounts\n"
+        f"Exec={command}\nIcon={google_drive_icon()}\nStartupWMClass={APP_ID}\n"
+        "Terminal=false\nCategories=Network;\nStartupNotify=true\n" if ENGLISH else "[Desktop Entry]\nType=Application\nName=Mint Drive\n"
         "Comment=Gerenciar contas Google Drive\n"
         f"Exec={command}\nIcon={google_drive_icon()}\nStartupWMClass={APP_ID}\n"
-        "Terminal=false\nCategories=Network;\nStartupNotify=true\n"
+        "Terminal=false\nCategories=Network;\nStartupNotify=true\n")
     )
 
 
@@ -1121,7 +1198,7 @@ def install_program(source):
     source = Path(source).resolve()
     for filename in ("mint_drive.py", "mint_drive_gui.py", "rclone", "LEIA-ME_Mint_Drive.md"):
         if not (source / filename).is_file():
-            raise DriveError("Instalação incompleta: falta " + filename)
+            raise DriveError(("Incomplete installation. Missing " if ENGLISH else "Instalação incompleta: falta ") + filename)
     with lock_file(BASE / ".setup.lock"):
         private_dir(APP)
         private_dir(APP / "bin")
@@ -1161,7 +1238,7 @@ def install_program(source):
         accounts = list_accounts()
         for c in accounts:
             if c.get("config_error"):
-                print("ATENÇÃO: " + c["config_error"])
+                print(("WARNING: " if ENGLISH else "ATENÇÃO: ") + c["config_error"])
                 continue
             # Preserve config, remote name and exact cache path to recover pending writes.
             c.update(schema=2, rclone=str(APP / "bin/rclone"))
@@ -1172,44 +1249,45 @@ def install_program(source):
             if c.get("config_error"):
                 continue
             if managed_mount(c):
-                print(f"Conta {c['slug']}: montagem atual preservada; o novo serviço será usado no próximo início da conta.")
+                print((f"Account {c['slug']}: current mount preserved. Service changes apply at the next start." if ENGLISH else f"Conta {c['slug']}: montagem atual preservada; o novo serviço será usado no próximo início da conta."))
             else:
-                print(f"Conta {c['slug']} preservada. Use Iniciar no painel.")
-    print(f"\nMint Drive {VERSION} instalado. Configurações e caches anteriores foram preservados.")
+                print((f"Account {c['slug']} preserved. Use Mount drive on the dashboard." if ENGLISH else f"Conta {c['slug']} preservada. Use Iniciar no painel."))
+    print((f"\nMint Drive {VERSION} installed. Existing settings and caches preserved." if ENGLISH else f"\nMint Drive {VERSION} instalado. Configurações e caches anteriores foram preservados."))
 
 
 def manage():
     while True:
         print("\nMint Drive " + VERSION)
         accounts = list_accounts()
-        print("Contas: " + (", ".join(c["slug"] for c in accounts) or "nenhuma"))
-        print("1 Adicionar conta   2 Abrir painel   3 Reconectar conta   4 Iniciar conta   0 Sair")
-        answer = _ask("Escolha", "1" if not accounts else "2")
+        print(("Accounts: " if ENGLISH else "Contas: ") + (", ".join(c["slug"] for c in accounts) or ("none" if ENGLISH else "nenhuma")))
+        print(("1 Add account   2 Open dashboard   3 Reconnect account   4 Mount drive   0 Exit" if ENGLISH else "1 Adicionar conta   2 Abrir painel   3 Reconectar conta   4 Iniciar conta   0 Sair"))
+        answer = _ask(("Choice" if ENGLISH else "Escolha"), "1" if not accounts else "2")
         try:
             if answer == "1":
                 add_account()
-            elif answer == "2":
+                answer = "2"
+            if answer == "2":
                 subprocess.Popen(["/usr/bin/python3", str(APP / "mint_drive_gui.py")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
                 return
             elif answer == "3":
-                reconnect_account(valid_slug(_ask("Nome curto da conta")))
+                reconnect_account(valid_slug(_ask(("Short account name" if ENGLISH else "Nome curto da conta"))))
             elif answer == "4":
-                print(start_account(valid_slug(_ask("Nome curto da conta"))))
+                print(start_account(valid_slug(_ask(("Short account name" if ENGLISH else "Nome curto da conta")))))
             elif answer == "0":
                 return
-        except DriveError as exc:
+        except (DriveError, OSError) as exc:
             print("\n" + str(exc), file=sys.stderr)
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Mint Drive — contas Google no Linux Mint")
+    parser = argparse.ArgumentParser(description=("Mint Drive — Google accounts on Linux Mint" if ENGLISH else "Mint Drive — contas Google no Linux Mint"))
     parser.add_argument("action", choices=["install", "manage", "add", "reconnect", "mount", "cleanup", "status", "start", "stop", "diagnostics"])
     parser.add_argument("argument", nargs="?")
     args = parser.parse_args(argv)
     os.umask(0o077)
     try:
         if args.action in ("add", "reconnect", "manage") and not sys.stdin.isatty():
-            raise DriveError("Execute esta configuração em um terminal interativo.")
+            raise DriveError(("Run setup in an interactive terminal." if ENGLISH else "Execute esta configuração em um terminal interativo."))
         if args.action == "install":
             install_program(args.argument)
         elif args.action == "manage":
@@ -1234,10 +1312,10 @@ def main(argv=None):
                 print(diagnostics_text(slug))
         return 0
     except (DriveError, OSError, ValueError, KeyboardInterrupt, EOFError) as exc:
-        print("\nMint Drive: " + (str(exc) or "Operação interrompida."), file=sys.stderr)
+        print("\nMint Drive: " + (str(exc) or ("Operation interrupted." if ENGLISH else "Operação interrompida.")), file=sys.stderr)
         if args.action in ("add", "reconnect") and sys.stdin.isatty():
             try:
-                input("Pressione Enter para fechar este terminal.")
+                input(("Press Enter to close this terminal." if ENGLISH else "Pressione Enter para fechar este terminal."))
             except (KeyboardInterrupt, EOFError):
                 pass
         return 1
@@ -1246,6 +1324,9 @@ def main(argv=None):
 if __name__ == "__main__":
     sys.exit(main())
 MINT_DRIVE_CORE_SOURCE
+if [[ $MINT_DRIVE_LANG == en ]]; then
+    sed -i 's/^ENGLISH = False  # install language$/ENGLISH = True  # install language/' "$MINT_DRIVE_STAGE/mint_drive.py"
+fi
 
 cat > "$MINT_DRIVE_STAGE/mint_drive_gui.py" <<'MINT_DRIVE_GUI_SOURCE'
 #!/usr/bin/python3
@@ -1273,6 +1354,7 @@ gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import GdkPixbuf, Gio, GLib, Gtk
 
 import mint_drive as core
+from mint_drive import ENGLISH
 
 
 def human_bytes(value):
@@ -1322,10 +1404,10 @@ class MintDriveApplication(Gtk.Application):
     def do_command_line(self, command_line):
         args = command_line.get_arguments()[1:]
         if any(arg not in ("--background", "--help", "-h") for arg in args):
-            self._command_output(command_line, "Uso: mint_drive_gui.py [--background]\n", error=True)
+            self._command_output(command_line, ("Usage: mint_drive_gui.py [--background]\n" if ENGLISH else "Uso: mint_drive_gui.py [--background]\n"), error=True)
             return 2
         if "--help" in args or "-h" in args:
-            self._command_output(command_line, "Mint Drive: painel gráfico de contas. Opção: --background.\n")
+            self._command_output(command_line, ("Mint Drive: account dashboard. Option: --background.\n" if ENGLISH else "Mint Drive: painel gráfico de contas. Opção: --background.\n"))
             if self._initial_command:
                 self.quit()
             return 0
@@ -1334,7 +1416,7 @@ class MintDriveApplication(Gtk.Application):
         if first:
             if "--background" in args:
                 self.poll()
-            self._action("__startup__", "Preparando montagens e verificando a conexão",
+            self._action("__startup__", ("Preparing drives and checking connectivity" if ENGLISH else "Preparando montagens e verificando a conexão"),
                          lambda _: core.prepare_accounts())
         if "--background" in args and first:
             self.background_requested = True
@@ -1374,7 +1456,7 @@ class MintDriveApplication(Gtk.Application):
 
     def _build_window(self):
         self.window = Gtk.ApplicationWindow(application=self)
-        self.window.set_title("Mint Drive — Contas Google")
+        self.window.set_title(("Mint Drive — Google accounts" if ENGLISH else "Mint Drive — Contas Google"))
         self.window.set_wmclass(core.APP_ID, core.APP_ID)
         icon = core.google_drive_icon()
         if os.path.isabs(icon):
@@ -1386,16 +1468,16 @@ class MintDriveApplication(Gtk.Application):
 
         header = Gtk.HeaderBar()
         header.set_title("Mint Drive")
-        header.set_subtitle("Arquivos na nuvem, acesso pelo computador")
+        header.set_subtitle(("Access cloud files from your computer" if ENGLISH else "Arquivos na nuvem, acesso pelo computador"))
         header.set_show_close_button(True)
-        add = Gtk.Button.new_with_label("Adicionar conta Google")
+        add = Gtk.Button.new_with_label(("Add Google account" if ENGLISH else "Adicionar conta Google"))
         add.connect("clicked", lambda *_: self._add_account())
         header.pack_start(add)
         refresh = Gtk.Button.new_from_icon_name("view-refresh-symbolic", Gtk.IconSize.BUTTON)
-        refresh.set_tooltip_text("Atualizar o painel de contas")
+        refresh.set_tooltip_text(("Refresh dashboard" if ENGLISH else "Atualizar o painel de contas"))
         refresh.connect("clicked", lambda *_: self.poll())
         header.pack_end(refresh)
-        settings = Gtk.Button.new_with_label("Configurações")
+        settings = Gtk.Button.new_with_label(("Settings" if ENGLISH else "Configurações"))
         settings.connect("clicked", lambda *_: self._settings_dialog())
         header.pack_end(settings)
         self.window.set_titlebar(header)
@@ -1404,8 +1486,9 @@ class MintDriveApplication(Gtk.Application):
         outer.set_border_width(16)
         self.window.add(outer)
         introduction = Gtk.Label(
-            label="Selecione uma conta para abrir os arquivos ou verificar as transferências. "
-                  "Cada conta mantém sua própria pasta e seu próprio cache.")
+            label=("Select an account to open files or check transfers. "
+                  "Each account has a separate folder and cache." if ENGLISH else "Selecione uma conta para abrir os arquivos ou verificar as transferências. "
+                  "Cada conta mantém sua própria pasta e seu próprio cache."))
         introduction.set_line_wrap(True)
         introduction.set_xalign(0)
         outer.pack_start(introduction, False, False, 0)
@@ -1416,9 +1499,9 @@ class MintDriveApplication(Gtk.Application):
         self.tree.set_headers_visible(True)
         self.tree.set_enable_search(True)
         self.tree.set_search_column(1)
-        for title, index, width in (("Conta", 1, 150), ("Estado", 2, 260),
-                                    ("Cache local", 3, 170), ("Envios", 4, 150),
-                                    ("Conexão", 5, 130)):
+        for title, index, width in ((("Account" if ENGLISH else "Conta"), 1, 150), (("Status" if ENGLISH else "Estado"), 2, 260),
+                                    (("Local cache" if ENGLISH else "Cache local"), 3, 170), (("Uploads" if ENGLISH else "Envios"), 4, 150),
+                                    (("Connection" if ENGLISH else "Conexão"), 5, 130)):
             renderer = Gtk.CellRendererText()
             column = Gtk.TreeViewColumn(title, renderer, text=index)
             column.set_resizable(True)
@@ -1426,14 +1509,14 @@ class MintDriveApplication(Gtk.Application):
             column.set_expand(index == 2)
             self.tree.append_column(column)
         self.tree.get_selection().connect("changed", lambda *_: self._update_details())
-        self.tree.connect("row-activated", lambda *_: self._selected_action("Abrindo pasta", core.open_account))
+        self.tree.connect("row-activated", lambda *_: self._selected_action(("Opening folder" if ENGLISH else "Abrindo pasta"), core.open_account))
         scroll = Gtk.ScrolledWindow()
         scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
         scroll.set_shadow_type(Gtk.ShadowType.IN)
         scroll.add(self.tree)
         outer.pack_start(scroll, True, True, 0)
 
-        self.detail_label = Gtk.Label(label="Consultando contas…")
+        self.detail_label = Gtk.Label(label=("Checking accounts…" if ENGLISH else "Consultando contas…"))
         self.detail_label.set_selectable(True)
         self.detail_label.set_line_wrap(True)
         self.detail_label.set_xalign(0)
@@ -1446,20 +1529,20 @@ class MintDriveApplication(Gtk.Application):
 
         grid = Gtk.Grid(column_spacing=8, row_spacing=8)
         actions = [
-            ("Abrir pasta", lambda *_: self._selected_action("Abrindo pasta", core.open_account)),
-            ("Abrir Drive na web", lambda *_: self._open_web()),
-            ("Atividade recente", lambda *_: self._selected_action("Consultando atividade", core.activity_text, text_title="Atividade recente")),
-            ("Verificar conexão", lambda *_: self._selected_action("Verificando conexão", core.probe_account, show_success=True)),
-            ("Atualizar pasta raiz", lambda *_: self._selected_action("Atualizando pasta raiz", core.refresh_account, show_success=True)),
-            ("Baixar cópia local…", lambda *_: self._offline_dialog()),
-            ("Iniciar montagem", lambda *_: self._selected_action("Iniciando montagem", core.start_account, show_success=True)),
-            ("Desmontar com segurança", lambda *_: self._selected_action("Desmontando", core.safe_stop, show_success=True)),
-            ("Reconectar conta", lambda *_: self._reconnect()),
-            ("Editar nome da unidade…", lambda *_: self._rename_dialog()),
+            (("Open folder" if ENGLISH else "Abrir pasta"), lambda *_: self._selected_action(("Opening folder" if ENGLISH else "Abrindo pasta"), core.open_account)),
+            (("Open Drive on the web" if ENGLISH else "Abrir Drive na web"), lambda *_: self._open_web()),
+            (("Recent activity" if ENGLISH else "Atividade recente"), lambda *_: self._selected_action(("Checking activity" if ENGLISH else "Consultando atividade"), core.activity_text, text_title=("Recent activity" if ENGLISH else "Atividade recente"))),
+            (("Check connection" if ENGLISH else "Verificar conexão"), lambda *_: self._selected_action(("Checking connection" if ENGLISH else "Verificando conexão"), core.probe_account, show_success=True)),
+            (("Refresh root folder" if ENGLISH else "Atualizar pasta raiz"), lambda *_: self._selected_action(("Refreshing root folder" if ENGLISH else "Atualizando pasta raiz"), core.refresh_account, show_success=True)),
+            (("Download offline copy…" if ENGLISH else "Baixar cópia local…"), lambda *_: self._offline_dialog()),
+            (("Mount drive" if ENGLISH else "Iniciar montagem"), lambda *_: self._selected_action(("Mounting drive" if ENGLISH else "Iniciando montagem"), core.start_account, show_success=True)),
+            (("Safely unmount" if ENGLISH else "Desmontar com segurança"), lambda *_: self._selected_action(("Unmounting" if ENGLISH else "Desmontando"), core.safe_stop, show_success=True)),
+            (("Reconnect account" if ENGLISH else "Reconectar conta"), lambda *_: self._reconnect()),
+            (("Rename drive…" if ENGLISH else "Editar nome da unidade…"), lambda *_: self._rename_dialog()),
         ]
-        diagnostic_button = Gtk.Button.new_with_label("Diagnóstico")
+        diagnostic_button = Gtk.Button.new_with_label(("Diagnostics" if ENGLISH else "Diagnóstico"))
         diagnostic_button.connect("clicked", lambda *_: self._selected_action(
-            "Consultando diagnóstico", core.diagnostics_text, text_title="Diagnóstico"))
+            ("Reading diagnostics" if ENGLISH else "Consultando diagnóstico"), core.diagnostics_text, text_title=("Diagnostics" if ENGLISH else "Diagnóstico")))
         header.pack_end(diagnostic_button)
         self.buttons.append(diagnostic_button)
         for index, (label, callback) in enumerate(actions):
@@ -1471,9 +1554,11 @@ class MintDriveApplication(Gtk.Application):
         outer.pack_start(grid, False, False, 0)
 
         footer = Gtk.Label(
-            label="O cache não fixa arquivos permanentemente para uso offline. "
+            label=("Cached files may be removed automatically. "
+                  "Close files and check the upload queue before unmounting. "
+                  "Closing this window keeps your drives mounted." if ENGLISH else "O cache não fixa arquivos permanentemente para uso offline. "
                   "Feche os arquivos antes de desmontar e confira a fila de envios. "
-                  "Fechar este painel não interrompe as montagens.")
+                  "Fechar este painel não interrompe as montagens."))
         footer.set_line_wrap(True)
         footer.set_xalign(0)
         footer.get_style_context().add_class("dim-label")
@@ -1513,7 +1598,7 @@ class MintDriveApplication(Gtk.Application):
             try:
                 self.legacy_icon = Gtk.StatusIcon.new_from_icon_name("folder-remote")
                 self.legacy_icon.set_title("Mint Drive")
-                self.legacy_icon.set_tooltip_text("Mint Drive — Gerenciar contas Google")
+                self.legacy_icon.set_tooltip_text(("Mint Drive — Manage Google accounts" if ENGLISH else "Mint Drive — Gerenciar contas Google"))
                 self.legacy_icon.set_visible(True)
                 self.legacy_icon.connect("activate", lambda icon: self._popup_legacy(icon, 0, Gtk.get_current_event_time()))
                 self.legacy_icon.connect("popup-menu", self._popup_legacy)
@@ -1578,30 +1663,30 @@ class MintDriveApplication(Gtk.Application):
             child.destroy()
         self.account_menu_labels.clear()
         self.account_menu_actions.clear()
-        self._tray_item(self.tray_menu, "Abrir painel de contas", lambda *_: self.activate())
-        self._tray_item(self.tray_menu, "Adicionar conta Google", lambda *_: self._add_account())
+        self._tray_item(self.tray_menu, ("Open account dashboard" if ENGLISH else "Abrir painel de contas"), lambda *_: self.activate())
+        self._tray_item(self.tray_menu, ("Add Google account" if ENGLISH else "Adicionar conta Google"), lambda *_: self._add_account())
         self.tray_menu.append(Gtk.SeparatorMenuItem())
         if not self.accounts:
-            self._tray_item(self.tray_menu, "Nenhuma conta configurada")
+            self._tray_item(self.tray_menu, ("No configured accounts" if ENGLISH else "Nenhuma conta configurada"))
         for slug, info in sorted(self.accounts.items()):
             parent = Gtk.MenuItem(label=info.get("label", slug))
             submenu = Gtk.Menu()
             parent.set_submenu(submenu)
             self.tray_menu.append(parent)
-            state_item = self._tray_item(submenu, "Consultando estado…")
+            state_item = self._tray_item(submenu, ("Checking status…" if ENGLISH else "Consultando estado…"))
             self.account_menu_labels[slug] = (parent, state_item)
             account_actions = []
             for label, callback in (
-                ("Abrir pasta", lambda _, s=slug: self._action(s, "Abrindo pasta", core.open_account)),
-                ("Atividade recente", lambda _, s=slug: self._action(s, "Consultando atividade", core.activity_text, text_title="Atividade recente")),
-                ("Verificar conexão", lambda _, s=slug: self._action(s, "Verificando conexão", core.probe_account, show_success=True)),
-                ("Iniciar montagem", lambda _, s=slug: self._action(s, "Iniciando montagem", core.start_account, show_success=True)),
-                ("Desmontar com segurança", lambda _, s=slug: self._action(s, "Desmontando", core.safe_stop, show_success=True)),
+                (("Open folder" if ENGLISH else "Abrir pasta"), lambda _, s=slug: self._action(s, ("Opening folder" if ENGLISH else "Abrindo pasta"), core.open_account)),
+                (("Recent activity" if ENGLISH else "Atividade recente"), lambda _, s=slug: self._action(s, ("Checking activity" if ENGLISH else "Consultando atividade"), core.activity_text, text_title=("Recent activity" if ENGLISH else "Atividade recente"))),
+                (("Check connection" if ENGLISH else "Verificar conexão"), lambda _, s=slug: self._action(s, ("Checking connection" if ENGLISH else "Verificando conexão"), core.probe_account, show_success=True)),
+                (("Mount drive" if ENGLISH else "Iniciar montagem"), lambda _, s=slug: self._action(s, ("Mounting drive" if ENGLISH else "Iniciando montagem"), core.start_account, show_success=True)),
+                (("Safely unmount" if ENGLISH else "Desmontar com segurança"), lambda _, s=slug: self._action(s, ("Unmounting" if ENGLISH else "Desmontando"), core.safe_stop, show_success=True)),
             ):
                 account_actions.append(self._tray_item(submenu, label, callback))
             self.account_menu_actions[slug] = account_actions
         self.tray_menu.append(Gtk.SeparatorMenuItem())
-        self._tray_item(self.tray_menu, "Sair do indicador e desmontar unidades",
+        self._tray_item(self.tray_menu, ("Quit and unmount drives" if ENGLISH else "Sair do indicador e desmontar unidades"),
                         lambda *_: self._quit_requested(unmount=True))
         self.tray_menu.show_all()
 
@@ -1609,14 +1694,15 @@ class MintDriveApplication(Gtk.Application):
         if "__shutdown__" in self.running_actions:
             return
         if self.running_actions:
-            self._message("Há uma operação deste painel em andamento. Aguarde sua conclusão antes de sair. "
-                          "Você pode minimizar a janela; as transferências das contas continuam.", warning=True)
+            self._message(("An operation is in progress. Wait for it to finish before exiting. "
+                          "You can minimize the window while transfers continue." if ENGLISH else "Há uma operação deste painel em andamento. Aguarde sua conclusão antes de sair. "
+                          "Você pode minimizar a janela; as transferências das contas continuam."), warning=True)
             return
         if not unmount:
             self.quit()
             return
-        self.running_actions["__shutdown__"] = "Desmontando unidades"
-        self.operation_label.set_text("Verificando envios e desmontando as unidades…")
+        self.running_actions["__shutdown__"] = ("Unmounting drives" if ENGLISH else "Desmontando unidades")
+        self.operation_label.set_text(("Checking uploads and unmounting drives…" if ENGLISH else "Verificando envios e desmontando as unidades…"))
         self._update_details()
         self._update_tray_state()
 
@@ -1636,10 +1722,10 @@ class MintDriveApplication(Gtk.Application):
         if not failures:
             self.quit()
             return False
-        self.operation_label.set_text("Não foi possível desmontar todas as unidades.")
+        self.operation_label.set_text(("Some drives could not be unmounted." if ENGLISH else "Não foi possível desmontar todas as unidades."))
         self.activate()
         self._update_tray_state()
-        self._message("O indicador continua aberto. Confira as contas que não puderam ser desmontadas:\n\n"
+        self._message(("The indicator is still running. Check these drives:\n\n" if ENGLISH else "O indicador continua aberto. Confira as contas que não puderam ser desmontadas:\n\n")
                       + "\n".join(failures), warning=True)
         return False
 
@@ -1653,17 +1739,17 @@ class MintDriveApplication(Gtk.Application):
             button.set_sensitive(bool(slug) and slug not in self.running_actions
                                  and not self._mount_batch_in_progress())
         if not slug:
-            self.detail_label.set_text("Selecione uma conta. Use Adicionar conta Google para conectar outra conta.")
+            self.detail_label.set_text(("Select an account. Choose Add Google account to connect another one." if ENGLISH else "Selecione uma conta. Use Adicionar conta Google para conectar outra conta."))
             self.path_label.set_text("")
             return
         info = self.accounts.get(slug, {})
         status = self.statuses.get(slug, {})
-        message = status.get("message", "Consultando estado…")
+        message = status.get("message", ("Checking status…" if ENGLISH else "Consultando estado…"))
         detail = status.get("detail", "")
         if slug in self.running_actions:
             message = self.running_actions[slug] + "…"
         self.detail_label.set_text(message + ("\n" + detail if detail else ""))
-        self.path_label.set_text("Pasta: " + str(info.get("mount", "—")))
+        self.path_label.set_text(("Folder: " if ENGLISH else "Pasta: ") + str(info.get("mount", "—")))
 
     def _selected_action(self, title, operation, **kwargs):
         slug = self._selected_slug()
@@ -1677,7 +1763,7 @@ class MintDriveApplication(Gtk.Application):
         if self._mount_batch_in_progress():
             return
         if slug in self.running_actions:
-            self._message("Já existe uma operação em andamento para esta conta.")
+            self._message(("An operation is already in progress for this account." if ENGLISH else "Já existe uma operação em andamento para esta conta."))
             return
         self.running_actions[slug] = title
         label = self.accounts.get(slug, {}).get("label", slug)
@@ -1700,13 +1786,13 @@ class MintDriveApplication(Gtk.Application):
         if self.shutting_down:
             return False
         if error:
-            self.operation_label.set_text(f"{slug}: operação não concluída.")
+            self.operation_label.set_text((f"{slug}: operation failed." if ENGLISH else f"{slug}: operação não concluída."))
             self._message(error, warning=True)
         elif text_title:
-            self.operation_label.set_text(f"{slug}: {title.lower()} — concluído.")
-            self._show_text(text_title, output or "Nenhuma informação disponível.")
+            self.operation_label.set_text((f"{slug}: {title.lower()} — complete." if ENGLISH else f"{slug}: {title.lower()} — concluído."))
+            self._show_text(text_title, output or ("No information available." if ENGLISH else "Nenhuma informação disponível."))
         else:
-            self.operation_label.set_text(str(output) if output else f"{slug}: operação concluída.")
+            self.operation_label.set_text(str(output) if output else (f"{slug}: operation complete." if ENGLISH else f"{slug}: operação concluída."))
             if show_success and output:
                 self._message(str(output))
         self._update_details()
@@ -1741,23 +1827,23 @@ class MintDriveApplication(Gtk.Application):
         return False
 
     def _add_account(self):
-        self._background_global("Abrindo assistente de conta", lambda: core.launch_terminal(["add"]))
+        self._background_global(("Opening account setup" if ENGLISH else "Abrindo assistente de conta"), lambda: core.launch_terminal(["add"]))
 
     def _reconnect(self):
         slug = self._selected_slug()
         if slug:
-            self._action(slug, "Abrindo assistente de reconexão", lambda s: core.launch_terminal(["reconnect", s]))
+            self._action(slug, ("Opening reconnection wizard" if ENGLISH else "Abrindo assistente de reconexão"), lambda s: core.launch_terminal(["reconnect", s]))
 
     def _open_web(self):
         slug = self._selected_slug()
         if slug and hasattr(core, "open_web"):
-            self._action(slug, "Abrindo Google Drive no navegador", core.open_web)
+            self._action(slug, ("Opening Google Drive in your browser" if ENGLISH else "Abrindo Google Drive no navegador"), core.open_web)
             return
         # Fallback lets Google choose the web account without guessing an index.
         def launch():
             if not webbrowser.open("https://drive.google.com/"):
-                raise RuntimeError("Não foi possível abrir o navegador padrão. Acesse https://drive.google.com/.")
-        self._background_global("Abrindo Google Drive no navegador", launch)
+                raise RuntimeError(("Could not launch the default browser. Visit https://drive.google.com/." if ENGLISH else "Não foi possível abrir o navegador padrão. Acesse https://drive.google.com/."))
+        self._background_global(("Opening Google Drive in your browser" if ENGLISH else "Abrindo Google Drive no navegador"), launch)
 
     def _message(self, message, warning=False):
         dialog = Gtk.MessageDialog(
@@ -1785,7 +1871,7 @@ class MintDriveApplication(Gtk.Application):
         view.get_buffer().set_text(str(body))
         scroll.add(view)
         box.pack_start(scroll, True, True, 0)
-        close = Gtk.Button.new_with_label("Fechar")
+        close = Gtk.Button.new_with_label(("Close" if ENGLISH else "Fechar"))
         close.connect("clicked", lambda *_: window.destroy())
         box.pack_end(close, False, False, 0)
         window.show_all()
@@ -1797,14 +1883,14 @@ class MintDriveApplication(Gtk.Application):
         except (core.DriveError, OSError) as exc:
             self._message(str(exc), warning=True)
             return
-        dialog = Gtk.Dialog(title="Configurações do Mint Drive", transient_for=self.window, modal=True)
-        dialog.add_buttons("Cancelar", Gtk.ResponseType.CANCEL, "Salvar", Gtk.ResponseType.OK)
+        dialog = Gtk.Dialog(title=("Mint Drive settings" if ENGLISH else "Configurações do Mint Drive"), transient_for=self.window, modal=True)
+        dialog.add_buttons(("Cancel" if ENGLISH else "Cancelar"), Gtk.ResponseType.CANCEL, ("Save" if ENGLISH else "Salvar"), Gtk.ResponseType.OK)
         content = dialog.get_content_area()
         content.set_border_width(16)
         content.set_spacing(10)
-        autostart = Gtk.CheckButton.new_with_label("Iniciar o Mint Drive ao entrar no computador")
+        autostart = Gtk.CheckButton.new_with_label(("Start Mint Drive at sign-in" if ENGLISH else "Iniciar o Mint Drive ao entrar no computador"))
         autostart.set_active(enabled)
-        desktop = Gtk.CheckButton.new_with_label("Exibir atalhos do Google Drive na área de trabalho")
+        desktop = Gtk.CheckButton.new_with_label(("Show Google Drive shortcuts on the desktop" if ENGLISH else "Exibir atalhos do Google Drive na área de trabalho"))
         desktop.set_active(visible)
         content.pack_start(autostart, False, False, 0)
         content.pack_start(desktop, False, False, 0)
@@ -1813,20 +1899,20 @@ class MintDriveApplication(Gtk.Application):
         start, show = autostart.get_active(), desktop.get_active()
         dialog.destroy()
         if response == Gtk.ResponseType.OK:
-            self._action("__global__", "Salvando configurações",
+            self._action("__global__", ("Saving settings" if ENGLISH else "Salvando configurações"),
                          lambda _: core.set_preferences(start, show), show_success=True)
 
     def _rename_dialog(self):
         slug = self._selected_slug()
         if not slug or slug in self.running_actions:
             return
-        dialog = Gtk.Dialog(title="Editar nome da unidade", transient_for=self.window, modal=True)
-        dialog.add_buttons("Cancelar", Gtk.ResponseType.CANCEL, "Salvar", Gtk.ResponseType.OK)
+        dialog = Gtk.Dialog(title=("Rename drive" if ENGLISH else "Editar nome da unidade"), transient_for=self.window, modal=True)
+        dialog.add_buttons(("Cancel" if ENGLISH else "Cancelar"), Gtk.ResponseType.CANCEL, ("Save" if ENGLISH else "Salvar"), Gtk.ResponseType.OK)
         dialog.set_default_response(Gtk.ResponseType.OK)
         content = dialog.get_content_area()
         content.set_border_width(16)
         content.set_spacing(8)
-        content.pack_start(Gtk.Label(label="Nome exibido no Mint Drive e no atalho da área de trabalho"), False, False, 0)
+        content.pack_start(Gtk.Label(label=("Display name for Mint Drive and the desktop shortcut" if ENGLISH else "Nome exibido no Mint Drive e no atalho da área de trabalho")), False, False, 0)
         entry = Gtk.Entry()
         entry.set_text(self.accounts[slug].get("label", slug))
         entry.set_max_length(100)
@@ -1837,45 +1923,47 @@ class MintDriveApplication(Gtk.Application):
         label = entry.get_text()
         dialog.destroy()
         if response == Gtk.ResponseType.OK:
-            self._action(slug, "Salvando nome", lambda account: core.rename_account(account, label),
+            self._action(slug, ("Saving name" if ENGLISH else "Salvando nome"), lambda account: core.rename_account(account, label),
                          show_success=True)
 
     def _offline_dialog(self):
         slug = self._selected_slug()
         if not slug or slug in self.running_actions:
             return
-        dialog = Gtk.Dialog(title="Baixar cópia local", transient_for=self.window,
+        dialog = Gtk.Dialog(title=("Download offline copy" if ENGLISH else "Baixar cópia local"), transient_for=self.window,
                             modal=True)
-        dialog.add_buttons("Cancelar", Gtk.ResponseType.CANCEL,
-                           "Baixar cópia", Gtk.ResponseType.OK)
+        dialog.add_buttons(("Cancel" if ENGLISH else "Cancelar"), Gtk.ResponseType.CANCEL,
+                           ("Download copy" if ENGLISH else "Baixar cópia"), Gtk.ResponseType.OK)
         dialog.set_default_size(660, 340)
         content = dialog.get_content_area()
         content.set_spacing(12)
         content.set_border_width(16)
         label = Gtk.Label(
-            label="Cria uma cópia independente para consulta offline. Alterações nesta cópia "
+            label=("Download an independent offline copy. "
+                  "Changes to this copy will not sync back to Google Drive. "
+                  "Wait for the download to finish before going offline." if ENGLISH else "Cria uma cópia independente para consulta offline. Alterações nesta cópia "
                   "não serão enviadas ao Google Drive. Não é uma pasta sincronizada. "
-                  "O download precisa terminar antes de você ficar sem conexão.")
+                  "O download precisa terminar antes de você ficar sem conexão."))
         label.set_line_wrap(True)
         label.set_xalign(0)
         content.pack_start(label, False, False, 0)
-        relative_label = Gtk.Label(label="Arquivo ou pasta dentro desta conta:")
+        relative_label = Gtk.Label(label=("File or folder in this account" if ENGLISH else "Arquivo ou pasta dentro desta conta:"))
         relative_label.set_xalign(0)
         content.pack_start(relative_label, False, False, 0)
         relative = Gtk.Entry()
-        relative.set_placeholder_text("Ex.: Pesquisa/Artigos ou Pesquisa/relatorio.pdf")
+        relative.set_placeholder_text(("Example: Research/Papers or Research/report.pdf" if ENGLISH else "Ex.: Pesquisa/Artigos ou Pesquisa/relatorio.pdf"))
         content.pack_start(relative, False, False, 0)
-        parent_label = Gtk.Label(label="Pasta local onde a cópia será criada:")
+        parent_label = Gtk.Label(label=("Local destination" if ENGLISH else "Pasta local onde a cópia será criada:"))
         parent_label.set_xalign(0)
         content.pack_start(parent_label, False, False, 0)
-        chooser = Gtk.FileChooserButton(title="Escolher destino local", action=Gtk.FileChooserAction.SELECT_FOLDER)
+        chooser = Gtk.FileChooserButton(title=("Choose a local folder" if ENGLISH else "Escolher destino local"), action=Gtk.FileChooserAction.SELECT_FOLDER)
         chooser.set_current_folder(str(pathlib.Path.home()))
         content.pack_start(chooser, False, False, 0)
-        name_label = Gtk.Label(label="Nome de uma pasta nova para receber a cópia:")
+        name_label = Gtk.Label(label=("New folder name for the copy" if ENGLISH else "Nome de uma pasta nova para receber a cópia:"))
         name_label.set_xalign(0)
         content.pack_start(name_label, False, False, 0)
         name = Gtk.Entry()
-        name.set_text("Copia-Drive-" + slug + "-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
+        name.set_text(("Drive-copy-" if ENGLISH else "Copia-Drive-") + slug + "-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
         content.pack_start(name, False, False, 0)
         dialog.show_all()
         response = dialog.run()
@@ -1886,14 +1974,15 @@ class MintDriveApplication(Gtk.Application):
         if response != Gtk.ResponseType.OK:
             return
         if not rel:
-            self._message("Informe um arquivo ou uma pasta. Para evitar um download acidental "
-                          "de toda a conta, este painel exige um caminho específico.", warning=True)
+            self._message(("Enter a file or folder path. "
+                          "A specific path prevents accidentally downloading the entire account." if ENGLISH else "Informe um arquivo ou uma pasta. Para evitar um download acidental "
+                          "de toda a conta, este painel exige um caminho específico."), warning=True)
             return
         if not destination_parent or not new_name or new_name in (".", "..") or "/" in new_name or "\x00" in new_name:
-            self._message("Escolha uma pasta local e um nome simples para a nova pasta da cópia.", warning=True)
+            self._message(("Choose a local destination and a simple name for the new folder." if ENGLISH else "Escolha uma pasta local e um nome simples para a nova pasta da cópia."), warning=True)
             return
         destination = str(pathlib.Path(destination_parent) / new_name)
-        self._action(slug, "Baixando cópia local",
+        self._action(slug, ("Downloading offline copy" if ENGLISH else "Baixando cópia local"),
                      lambda s: core.offline_copy(s, rel, destination), show_success=True)
 
     def _periodic_poll(self):
@@ -1923,7 +2012,7 @@ class MintDriveApplication(Gtk.Application):
                         statuses[slug] = {
                             "slug": slug, "label": account.get("label", slug),
                             "state": "error", "mounted": False,
-                            "message": "Não foi possível consultar o estado",
+                            "message": ("Could not retrieve status" if ENGLISH else "Não foi possível consultar o estado"),
                             "detail": str(exc), "online": None,
                         }
             except Exception as exc:
@@ -1940,7 +2029,7 @@ class MintDriveApplication(Gtk.Application):
             self.refresh_pending = False
             self.poll()
         if error:
-            self.operation_label.set_text("Erro ao listar contas: " + error)
+            self.operation_label.set_text(("Could not list accounts: " if ENGLISH else "Erro ao listar contas: ") + error)
             return False
         self.accounts = {item["slug"]: item for item in accounts}
         self.statuses = statuses
@@ -1955,15 +2044,15 @@ class MintDriveApplication(Gtk.Application):
             online = status.get("online")
             connection = "—"
             if status.get("mounted"):
-                connection = {True: "Verificada", False: "Sem confirmação", None: "Verificando…"}.get(online, "—")
+                connection = {True: ("Verified" if ENGLISH else "Verificada"), False: ("Unconfirmed" if ENGLISH else "Sem confirmação"), None: ("Checking…" if ENGLISH else "Verificando…")}.get(online, "—")
             limit = status.get("cache_limit")
             # core returns bytes. size is GiB in the persisted account settings.
             if limit is None:
                 limit = int(account.get("size", 0)) * (1024 ** 3)
             row_values = [slug, account.get("label", slug),
-                          status.get("message", "Consultando…"),
+                          status.get("message", ("Loading…" if ENGLISH else "Consultando…")),
                           human_bytes(status.get("cache_bytes", 0)) + " / " + human_bytes(limit),
-                          f"Fila: {count} · ativos: {sending}", connection]
+                          (f"Queue: {count} · active: {sending}" if ENGLISH else f"Fila: {count} · ativos: {sending}"), connection]
             if slug in existing:
                 treeiter = existing[slug]
                 for index, value in enumerate(row_values):
@@ -1984,7 +2073,7 @@ class MintDriveApplication(Gtk.Application):
         active = False
         for slug, (parent, state_item) in self.account_menu_labels.items():
             status = self.statuses.get(slug, {})
-            message = status.get("message", "Consultando estado…")
+            message = status.get("message", ("Checking status…" if ENGLISH else "Consultando estado…"))
             state_item.set_label(message)
             parent.set_label(self.accounts[slug].get("label", slug) + " — " + message)
             state_item.set_tooltip_text(status.get("detail", ""))
@@ -1993,9 +2082,9 @@ class MintDriveApplication(Gtk.Application):
             attention |= status.get("state") in ("error", "warning", "offline", "failed", "blocked")
             active |= bool(status.get("queued") or status.get("uploading"))
         icon = core.google_drive_icon(transferring=True) if active else ("dialog-warning" if attention else core.google_drive_icon())
-        summary = "Mint Drive — " + ("envios em andamento ou na fila" if active else "painel de contas")
+        summary = "Mint Drive — " + (("uploads active or queued" if ENGLISH else "envios em andamento ou na fila") if active else ("account dashboard" if ENGLISH else "painel de contas"))
         if attention:
-            summary += " · verificar avisos"
+            summary += (" · check warnings" if ENGLISH else " · verificar avisos")
         if self.indicator is not None:
             try:
                 self.indicator.set_icon_full(icon, summary)
@@ -2011,7 +2100,7 @@ class MintDriveApplication(Gtk.Application):
 
 def main(argv=None):
     if not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
-        print("Abra o Mint Drive dentro da sessão gráfica do Linux Mint.", file=sys.stderr)
+        print(("Open Mint Drive from your Linux Mint desktop session." if ENGLISH else "Abra o Mint Drive dentro da sessão gráfica do Linux Mint."), file=sys.stderr)
         return 1
     application = MintDriveApplication()
     return application.run(sys.argv if argv is None else argv)
@@ -2040,11 +2129,12 @@ import time
 import base64
 
 import mint_drive as core
+from mint_drive import ENGLISH
 
 
 def main(executable):
     if not Path("/dev/fuse").exists():
-        raise core.DriveError("/dev/fuse não está disponível. Reinicie o Mint após instalar FUSE, se necessário.")
+        raise core.DriveError(("/dev/fuse is unavailable. Restart Mint after installing FUSE if needed." if ENGLISH else "/dev/fuse não está disponível. Reinicie o Mint após instalar FUSE, se necessário."))
     fd = os.open("/dev/fuse", os.O_RDWR)
     os.close(fd)
     process = None
@@ -2060,7 +2150,7 @@ def main(executable):
     conf.write_text("")
     password = secrets.token_urlsafe(32)
     def stop(_signum, _frame):
-        raise core.DriveError("Pré-teste local interrompido; dados temporários serão removidos.")
+        raise core.DriveError(("Local test interrupted. Temporary files will be removed." if ENGLISH else "Pré-teste local interrompido; dados temporários serão removidos."))
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     def api(method, password_value=password):
@@ -2071,7 +2161,7 @@ def main(executable):
             response = conn.getresponse()
             data = response.read()
             if response.status != 200:
-                raise core.DriveError("O controle local não respondeu com autenticação válida.")
+                raise core.DriveError(("Local control authentication failed." if ENGLISH else "O controle local não respondeu com autenticação válida."))
             return json.loads(data)
         finally:
             conn.close()
@@ -2089,20 +2179,20 @@ def main(executable):
             while not core.mount_info(mount):
                 if process.poll() is not None or time.monotonic() > deadline:
                     log.flush(); log.seek(0)
-                    raise core.DriveError("Pré-teste de montagem FUSE falhou:\n" + log.read()[-2000:])
+                    raise core.DriveError(("FUSE mount test failed:\n" if ENGLISH else "Pré-teste de montagem FUSE falhou:\n") + log.read()[-2000:])
                 time.sleep(.2)
             # Test the hidden-directory guard before any account is installed.
             os.fchmod(dir_fd, 0o500)
-            content = "Teste local Mint Drive — acentuação e dados completos\n".encode() * 100
-            target = mount / "arquivo de teste.txt"
+            content = ("Mint Drive local test — complete data\n" if ENGLISH else "Teste local Mint Drive — acentuação e dados completos\n").encode() * 100
+            target = mount / ("test file.txt" if ENGLISH else "arquivo de teste.txt")
             target.write_bytes(content)
             if target.read_bytes() != content:
-                raise core.DriveError("Leitura de cache diferente do conteúdo gravado.")
+                raise core.DriveError(("Cached data differs from the original." if ENGLISH else "Leitura de cache diferente do conteúdo gravado."))
             deadline = time.monotonic() + 20
             backend_file = remote / target.name
             while True:
                 if time.monotonic() > deadline:
-                    raise core.DriveError("O arquivo de teste não chegou ao armazenamento local de destino.")
+                    raise core.DriveError(("Test file did not reach the local destination." if ENGLISH else "O arquivo de teste não chegou ao armazenamento local de destino."))
                 stats = api("vfs/stats")["diskCache"]
                 if backend_file.exists() and backend_file.read_bytes() == content and not stats["uploadsQueued"] and not stats["uploadsInProgress"]:
                     break
@@ -2112,12 +2202,12 @@ def main(executable):
             except core.DriveError:
                 pass
             else:
-                raise core.DriveError("O controle local aceitou uma senha incorreta.")
+                raise core.DriveError(("Local control accepted an incorrect password." if ENGLISH else "O controle local aceitou uma senha incorreta."))
             core.run(["fusermount3", "-u", "--", str(mount)], timeout=10)
             process.wait(timeout=15)
             if os.access(mount, os.W_OK):
-                raise core.DriveError("A proteção contra gravação na pasta desmontada não funcionou.")
-        print("Pré-teste local OK: FUSE, leitura/escrita, cache, envio, socket Unix autenticado e pasta desmontada protegida.")
+                raise core.DriveError(("Write protection failed on the unmounted folder." if ENGLISH else "A proteção contra gravação na pasta desmontada não funcionou."))
+        print(("Local tests passed for FUSE, cache, reads, writes, uploads, authenticated Unix sockets and folder protection." if ENGLISH else "Pré-teste local OK: FUSE, leitura/escrita, cache, envio, socket Unix autenticado e pasta desmontada protegida."))
     finally:
         if process and process.poll() is None:
             process.terminate()
@@ -2135,7 +2225,7 @@ def main(executable):
             import shutil
             shutil.rmtree(folder)
         else:
-            print("Não foi possível desmontar a pasta temporária: " + str(mount), file=sys.stderr)
+            print(("Could not unmount the temporary folder: " if ENGLISH else "Não foi possível desmontar a pasta temporária: ") + str(mount), file=sys.stderr)
 
 
 if __name__ == "__main__":
@@ -2146,157 +2236,159 @@ if __name__ == "__main__":
         sys.exit(1)
 MINT_DRIVE_PREFLIGHT_SOURCE
 
-cat > "$MINT_DRIVE_STAGE/LEIA-ME_Mint_Drive.md" <<'MINT_DRIVE_GUIDE_SOURCE'
-# Mint Drive 2.1 — Google Drive no Linux Mint
+if [[ $MINT_DRIVE_LANG == en ]]; then
+    cat > "$MINT_DRIVE_STAGE/LEIA-ME_Mint_Drive.md" <<'MINT_DRIVE_EN_GUIDE'
+# Mint Drive 2.2.0
 
-Revisão de 13 de dezembro de 2026. Cliente independente, baseado no Rclone; não é um produto oficial do Google. Objetivo: aproximar o uso cotidiano do modo **streaming** do Google Drive para desktop, com várias contas e cache local persistente.
+## 1. Get the installer
 
-## Instalar ou atualizar
+On GitHub, choose **Code → Download ZIP**, extract the archive, open the folder containing the script, right-click empty space and choose **Open in Terminal**. You can also download just `instalar_google_drive_mint.sh` using its download button.
 
-Baixe o instalador e abra o Terminal na pasta onde foi salvo. Execute como seu usuário normal:
+Use an interactive Linux Mint desktop session with internet access, a browser and APT. Mint Drive requires a systemd user session, Python 3.10 or later, GTK 3 and FUSE 3. The installer recognizes x86-64 and ARM64. Local testing used x86-64.
+
+## 2. Set up Google Drive access
+
+Create an OAuth desktop client once. If you already have one with the Drive API enabled, check your test users and skip to installation.
+
+1. Sign in to [Google Cloud](https://console.cloud.google.com/). Open the project selector, click **New project**, enter a name and select the new project. Keep the same project selected throughout setup.
+2. Open the [Google Drive API](https://console.cloud.google.com/apis/library/drive.googleapis.com) and click **Enable**. If you see **Manage**, it is already enabled.
+3. In [Google Auth Platform](https://console.cloud.google.com/auth/overview), choose **Get started**. Enter the app name, support email and contact email. For personal Gmail, select **External**. Internal apps are limited to their organization. Review the terms and complete setup if you agree.
+4. For an app in testing, open [Audience](https://console.cloud.google.com/auth/audience), choose **Add users**, enter each Google account you intend to connect and save. Verify that each address appears in the test user table.
+5. Open [Clients](https://console.cloud.google.com/auth/clients), select **Create client → Desktop app**, enter a name and click **Create**. Download the JSON while the dialog is open or save both the client ID and secret. Keep credentials in a private folder outside the repository and mounted drives.
+
+Mint Drive requests full Drive access to read, edit and delete files. Review the app and permissions before consenting. External apps in testing may require authorization again after seven days. Consult the [Rclone OAuth guide](https://rclone.org/drive/#making-your-own-client-id) for scopes, publishing and verification. Organization policies may restrict access.
+
+## 3. Install and connect your first account
+
+Run as your regular user. Use `--lang pt` for Portuguese. Without a language option the installer chooses English for English locales and Portuguese otherwise.
 
 ```bash
-bash instalar_google_drive_mint.sh
+bash instalar_google_drive_mint.sh --lang en
 ```
 
-Não coloque `sudo` antes desse comando. O próprio instalador pedirá a senha administrativa para instalar dependências pelo APT. O programa, suas contas e seus serviços serão instalados somente para o usuário que iniciou o script. Outro usuário do mesmo computador precisará configurar suas próprias contas.
+1. If dependencies are missing, enter your system password when prompted by APT. The installer downloads Rclone 1.76.1, verifies its SHA-256 checksum and tests mounting with disposable local files.
+2. Press **Enter** to accept the recommended menu option or **1** to add an account. Press **Enter** to accept the suggested short name, display name and cache limit. Short names start with a lowercase letter and allow lowercase letters, digits, underscores and hyphens up to 32 characters. The default 200 GiB per-account cache grows on demand.
+3. Enter the full path to your downloaded desktop client JSON. Alternatively, leave it blank to enter the client ID and secret manually. Secret input is hidden.
+4. Answer **y** if Rclone asks to use the local browser. If the browser stays closed, open the local URL from the terminal on the same computer. Select your test account and review the requested permissions. For **My Drive**, answer **n** to the Shared Drive prompt if shown. For a shared drive choose **y** and select the drive.
+5. Setup checks account identity and opens the dashboard. Look for **Verified** in the Connection column and click **Open folder**. The default folder is `~/GoogleDrive/personal`. To test writes, create a disposable file, close it, wait for uploads to finish and check Drive in your browser.
+6. For another account, choose **Add Google account**, select a different short name and reuse the OAuth client by number where allowed. Authorize each account separately.
 
-O destino principal é Linux Mint Cinnamon com systemd, Python 3.10 ou posterior, GTK 3 e FUSE 3. O instalador aceita processadores x86-64 e ARM64, mas os testes do pacote foram feitos em x86-64. É necessária internet para baixar o Rclone e os pacotes. A autenticação normalmente abre o navegador da própria máquina; em acesso remoto, siga o assistente oficial do Rclone.
+## Updates and language changes
 
-A versão do Rclone fixada neste pacote é **1.76.1**, usada nos testes. O arquivo é obtido do servidor oficial, e seu SHA-256 é conferido contra o manifesto oficial antes de executar o binário. O Rclone instalado pelo aplicativo fica dentro do diretório do próprio usuário, sem substituir o Rclone global do computador. O hash verifica consistência do download com o manifesto obtido por HTTPS; não constitui uma auditoria independente do fornecedor.
+Run the new installer as the same user with the desired language option. Close open files and let uploads finish before quitting the indicator. If the old panel is running, exit it and reopen **Mint Drive** from the Mint menu. Existing profiles retain their names, mounts and caches. External programs may use their own language.
 
-Antes de substituir o programa, o instalador executa um teste descartável, inteiramente local, de FUSE, leitura e escrita via cache, envio ao destino local, autenticação do controle por socket Unix e proteção da pasta desmontada. Não usa a conta Google nem cria arquivos na nuvem nesse teste. Se o pré-teste falhar, o programa anterior não é substituído; as dependências APT já instaladas permanecem.
+## Daily use
 
-Ao terminar, o menu do instalador permite adicionar uma conta ou abrir o painel. No menu de aplicativos do Mint, procure **Mint Drive**. O painel também inicia no login por padrão. Ao iniciar o Mint Drive, as contas configuradas que estiverem paradas são montadas e a conexão com o Google é verificada em segundo plano. Caso o ambiente não disponibilize bandeja compatível, a janela continua acessível.
+- Startup mounts stopped accounts and checks connectivity. A blue badge indicates queued or active uploads.
+- **Settings** controls dashboard startup and desktop shortcuts. Each drive also has a user service. To prevent mounting at login, turn off dashboard startup and disable the corresponding service after safely unmounting it.
+- **Rename drive** updates the display name and managed shortcut. The mount path uses the original short name.
+- Closing a file may leave changes queued. Check **Recent activity** before shutdown. **Quit and unmount drives** keeps the indicator open if a drive is busy or uploads are pending.
+- Deletions in the mount affect cloud files. **Download offline copy** creates an independent copy. Local edits to that copy stay on the computer. Google Docs, Sheets and Slides in the mount open as browser links.
 
-## Autorizar a primeira conta
+## Troubleshooting
 
-O Rclone documenta a descontinuação de seu Client ID compartilhado durante 2026. Por isso, este programa usa um aplicativo OAuth próprio.
-
-Abra as [instruções oficiais do Rclone](https://rclone.org/drive/#making-your-own-client-id) e o [Google Cloud Console](https://console.cloud.google.com/). Crie um projeto, habilite a **Google Drive API**, configure a tela de consentimento e crie uma credencial **OAuth Client ID / Desktop app**. No assistente do Mint Drive, informe o Client ID e o Client Secret; o segredo é digitado sem aparecer no terminal. A senha da sua conta Google é informada somente na página do Google.
-
-Uma aplicação externa deixada no modo **Testing** pode produzir autorizações que expiram em sete dias. A publicação da aplicação para uso pessoal e a eventual verificação devem seguir as instruções atuais do Google/Rclone. Em uma conta da USP ou de outra organização, o administrador pode restringir aplicativos externos; o script não altera essas políticas. Um aplicativo configurado como interno só atende às contas autorizadas daquela organização.
-
-O assistente já cria o remote interno `drive` e seleciona o escopo de acesso completo aos arquivos do Drive. Quando o Rclone perguntar sobre usar navegador local, escolha Sim se estiver na própria máquina. Para o **Meu Drive**, responda Não à seleção de Shared Drive. Um Drive compartilhado também pode ser escolhido pelo assistente do Rclone, mas deve ter seu próprio perfil/ponto de montagem.
-
-Depois da autorização, o programa consulta o identificador da conta via API do Google. Só então grava a configuração definitiva e inicia o serviço. Se você cancelar ou a autorização falhar, execute **Adicionar conta Google** novamente; as demais contas continuam independentes.
-
-## Adicionar duas, três ou mais contas
-
-No painel, clique em **Adicionar conta Google**. Escolha um nome curto diferente, por exemplo `pessoal`, `usp` ou `pesquisa`. Você pode reutilizar o mesmo aplicativo OAuth quando ele permitir o acesso às contas escolhidas. Reutilizar o aplicativo não reutiliza o login: cada perfil recebe seu próprio token, configuração, serviço, cache e socket de controle.
-
-Por padrão, as pastas são:
-
-| Perfil | Pasta |
+| Symptom | Action |
 |---|---|
-| pessoal | `~/GoogleDrive/pessoal` |
-| usp | `~/GoogleDrive/usp` |
-| pesquisa | `~/GoogleDrive/pesquisa` |
+| 403 access denied | Check the selected project, API and exact test account. Restart authorization. Organization administrators may restrict apps. |
+| Expired authorization | Choose **Reconnect account** using the original account and drive root. |
+| FUSE check fails | Run in a Mint desktop terminal. Check FUSE 3 and mount permissions. |
+| Drive unavailable | Check **Diagnostics** and **Mount drive**. Move local files outside the mount point. Keep the cache while uploads are pending. |
 
-O Nemo recebe um favorito para cada conta. O painel e o menu da bandeja mostram os perfis juntos. Não é necessário executar APT nem reinstalar o Rclone para acrescentar contas.
+To inspect the source and installed guide without installing, extract to a new directory.
 
-O programa evita criar simultaneamente dois perfis novos para a mesma conta e a mesma raiz quando a identidade já está registrada. Isso reduz conflitos de edição entre montagens independentes. Uma conta e um Drive compartilhado diferente podem ter perfis separados.
+```bash
+bash instalar_google_drive_mint.sh --lang en --extract mint-drive-sources
+```
 
-## Como os arquivos se comportam
+Reopen the setup menu with `python3 ~/.local/share/mint-drive/mint_drive.py manage`. The installed guide is at `~/.local/share/mint-drive/LEIA-ME_Mint_Drive.md`. To disable a service after safely unmounting its drive, run `systemctl --user disable mint-drive@personal.service`, replacing `personal` with the short name. Use `enable` to restore it.
 
-Arquivos abertos na pasta montada são baixados conforme o uso. Gravações passam por cache local e são enviadas pelo Rclone após fechar o arquivo e aguardar aproximadamente cinco segundos. A presença do arquivo no Nemo ou o fim de um `Salvar` não provam que o envio já terminou. Antes de desligar, feche os arquivos e confira o painel e a atividade recente.
+## Privacy
 
-O padrão é 200 GiB de cache **por conta**, ajustável na criação. Não há reserva antecipada desse espaço. A retenção por inatividade é de até 30 dias; a política de tamanho ou de espaço livre pode remover arquivos limpos antes disso. Arquivos abertos e dados ainda não enviados podem fazer o limite desejado ser excedido. O espaço mínimo desejado é calculado na criação, limitado a 50 GiB. Esses valores não são cotas rígidas.
+Account settings and tokens are stored under `~/.config/mint-drive/`. Keep OAuth JSON files, tokens, mounted folders, caches and account settings out of Git. Review diagnostics and screenshots before sharing them.
 
-As alterações remotas são consultadas aproximadamente a cada 30 segundos, sujeitas à resposta da API e à conectividade. O cache de diretórios expira em cinco minutos. **Atualizar pasta raiz** pede uma atualização apenas da raiz; não faz uma varredura recursiva de toda a conta.
+## Development
 
-Documentos nativos Google Docs, Sheets e Slides aparecem como links HTML e são abertos no navegador. Eles não viram automaticamente documentos Office editáveis no disco. Arquivos convencionais, como PDF, DOCX e imagens, são acessados como arquivos da pasta montada.
+Mint Drive was developed with assistance from GPT-6.2 Sol.
+MINT_DRIVE_EN_GUIDE
+else
+    cat > "$MINT_DRIVE_STAGE/LEIA-ME_Mint_Drive.md" <<'MINT_DRIVE_PT_GUIDE'
+# Mint Drive 2.2.0
 
-A opção de lixeira do Drive permanece habilitada. Excluir pela montagem é uma alteração remota, normalmente enviada à lixeira conforme as permissões e o suporte do Drive; não é apenas uma exclusão local. O programa não faz deduplicação automática, não esvazia a lixeira e não converte nomes por conta própria.
+## 1. Obtenha o instalador
 
-## Estados que aparecem no painel
+Na página do repositório, escolha **Code → Download ZIP** e extraia o arquivo. Abra a pasta que contém o instalador, clique com o botão direito em um espaço vazio e escolha **Abrir no terminal**. Também é possível baixar só o arquivo `instalar_google_drive_mint.sh` pelo botão de download do GitHub.
 
-| Estado | Significado |
+Use o Terminal da sessão gráfica do Linux Mint, com internet, navegador e acesso ao APT. O programa precisa de systemd de usuário, Python 3.10 ou superior, GTK 3 e FUSE 3. O instalador reconhece x86-64 e ARM64. Os testes locais foram feitos em x86-64.
+
+## 2. Prepare o acesso ao Google Drive
+
+Você precisa criar um cliente OAuth uma vez. Se já tiver um cliente para computador com a API do Drive ativada, confira os usuários de teste e avance para a instalação.
+
+1. Entre no [Google Cloud](https://console.cloud.google.com/), abra o seletor de projetos, escolha **Novo projeto**, dê um nome e selecione o projeto criado. Mantenha o mesmo projeto em todas as etapas.
+2. Abra a [Google Drive API](https://console.cloud.google.com/apis/library/drive.googleapis.com) e clique em **Ativar**. Se aparecer **Gerenciar**, ela já está ativa.
+3. Na [Google Auth Platform](https://console.cloud.google.com/auth/overview), clique em **Vamos começar**. Informe nome do app, e-mail de suporte e contato. Para Gmail pessoal, escolha **Externo**. O modo **Interno** restringe o uso à organização. Revise as políticas e conclua a criação se concordar.
+4. Em [Público-alvo](https://console.cloud.google.com/auth/audience), se o app estiver em teste, escolha **Adicionar usuários**, insira cada endereço que vai acessar o Drive, salve e confirme que aparece na tabela. Isso evita o erro 403 de testador ausente.
+5. Em [Clientes](https://console.cloud.google.com/auth/clients), escolha **Criar cliente → App para computador**, dê um nome e clique em **Criar**. Baixe o JSON enquanto a janela estiver aberta ou guarde o ID e a chave secreta. Mantenha o arquivo em uma pasta privada fora do repositório e das pastas montadas.
+
+O Mint Drive solicita acesso completo aos arquivos para permitir leitura, edição e exclusão. Confira o aplicativo e as permissões antes de autorizar. Um aplicativo externo em teste pode exigir nova autorização após sete dias. Consulte as [instruções do Rclone](https://rclone.org/drive/#making-your-own-client-id) para publicação, escopos e verificação. Contas institucionais dependem das políticas da organização.
+
+## 3. Instale e conecte a primeira conta
+
+Execute como usuário comum. O comando abaixo seleciona o português. Para inglês, use `--lang en`. Sem essa opção, o instalador usa inglês para localidades em inglês e português para as demais.
+
+```bash
+bash instalar_google_drive_mint.sh --lang pt
+```
+
+1. Se faltarem pacotes, informe a senha do sistema quando o APT solicitar. O instalador baixa o Rclone 1.76.1, verifica o SHA-256 e testa a montagem com arquivos temporários locais.
+2. No menu, pressione **Enter** para aceitar a opção sugerida ou digite **1** para adicionar uma conta. Pressione **Enter** nos campos de nome curto, nome exibido e cache para aceitar os padrões. O nome curto inicia com letra minúscula e aceita letras minúsculas, números, hífen e sublinhado, até 32 caracteres. O cache padrão de 200 GiB por conta cresce conforme o uso.
+3. Informe o caminho completo do JSON baixado. Como alternativa, deixe o campo vazio e cole o ID e a chave secreta no terminal. A chave fica oculta enquanto você digita.
+4. Quando o Rclone perguntar se deseja usar o navegador local, responda **y**. Se o navegador não abrir, copie o endereço local mostrado pelo terminal e abra-o no mesmo computador. Selecione a conta de teste e revise a autorização. Para **Meu Drive**, responda **n** à pergunta sobre Shared Drive, se aparecer. Para um Drive compartilhado, escolha **y** e selecione a unidade.
+5. O assistente verifica a identidade e abre o painel. Confira **Conexão → Verificada** e clique em **Abrir pasta**. Com o nome padrão, a pasta é `~/GoogleDrive/pessoal`. Para testar escrita, crie um arquivo descartável, feche-o, aguarde a fila esvaziar e confira o resultado no Drive pelo navegador.
+6. Para outra conta, clique em **Adicionar conta Google**, escolha outro nome curto e reutilize o cliente OAuth pelo número sugerido, se permitido. Autorize a outra conta separadamente.
+
+## Atualização e troca de idioma
+
+Baixe a versão desejada e repita o comando com o mesmo usuário. Antes de sair do indicador, feche os arquivos e espere os envios terminarem. Se o painel antigo ainda estiver em execução, encerre-o e reabra **Mint Drive** pelo menu. Os perfis existentes mantêm os nomes, os caminhos e os caches. Mensagens de terceiros, como as do Rclone, podem permanecer em inglês.
+
+## Uso diário
+
+- Na bandeja, o ícone do Google Drive ganha um selo azul quando há envios em andamento ou na fila.
+- **Sair do indicador e desmontar unidades** tenta desmontar todas as contas com segurança. Se houver envios pendentes ou arquivos em uso, o indicador continua aberto indicando quais contas precisam de atenção.
+- **Editar nome da unidade** altera o nome no painel e no atalho gerenciado. O caminho da montagem usa o identificador curto original.
+- Ao iniciar, o Mint Drive monta as contas configuradas que estiverem paradas e verifica a conexão com o Google em segundo plano.
+- Em **Configurações**, escolha se o painel inicia ao entrar na sessão e se os atalhos do Drive aparecem na área de trabalho. Cada montagem também tem seu próprio serviço de usuário. Para impedir a montagem no login, desative o início do painel e o serviço correspondente.
+- Arquivos abertos são baixados conforme o uso. As gravações passam pelo cache e podem ficar na fila após fechar o arquivo. Antes de desmontar ou desligar, confira as transferências. Use **Desmontar com segurança**.
+- Para uso offline, use **Baixar cópia local**. As edições feitas nessa cópia ficam no computador. Documentos nativos do Google na montagem aparecem como links para abrir no navegador.
+
+Excluir um arquivo da unidade montada também afeta a nuvem. Antes de encerrar a sessão, confira **Atividade recente** e aguarde a conclusão dos envios.
+
+## Solução de problemas
+
+| Sintoma | O que verificar |
 |---|---|
-| Conta parada | Não há montagem confirmada. Use Iniciar montagem. |
-| Montado · verificando conexão | O sistema de arquivos existe; a consulta ao Google ainda não terminou. |
-| Conectado · sem envios pendentes conhecidos | A consulta recente ao Google funcionou e a fila conhecida está vazia. Um editor pode ainda manter um arquivo aberto. |
-| Alterações aguardando envio / Enviando alterações | Há dados na fila ou em transferência. |
-| Envio falhou · nova tentativa pendente | Há registro de tentativa malsucedida na fila do VFS. |
-| Montado · conexão não confirmada | A montagem existe, mas a consulta ao Google falhou ou excedeu o prazo. Pode ser rede, token ou serviço. |
-| Atenção: erro de envio ou espaço insuficiente | Há problema atual reportado pelo cache. Confira Atividade e Diagnóstico. |
+| Erro 403 ou aplicativo em teste | Adicione a conta exata em **Usuários de teste** e reinicie a autorização. Contas institucionais podem estar sujeitas a bloqueios do administrador. |
+| A autorização expirou | Apps externos em modo de teste podem ter autorizações que expiram após sete dias. Use **Reconectar conta** com a mesma conta Google. |
+| Falha no teste de FUSE | Rode o instalador no Terminal da sessão gráfica do Mint. Confira se o FUSE 3 está disponível e se a sessão tem permissão para montar. |
+| Unidade não abre | Confira o status no painel e use **Iniciar montagem** e **Diagnóstico**. Se houver envios pendentes, mantenha o cache. |
 
-A verificação de conexão é periódica, não contínua. O painel evita a expressão “todos os arquivos sincronizados”, que seria mais forte do que a informação disponível. Erros históricos do Rclone não são tratados, por si só, como um erro atual permanente.
-
-**Sair do indicador e desmontar unidades** aplica a desmontagem segura a todas as contas. Se alguma falhar, o indicador continua aberto e mostra quais precisam de atenção. Fechar apenas a janela do painel mantém as montagens. **Desmontar com segurança** verifica a fila, espera o intervalo de envio e pede uma desmontagem normal ao kernel. Se houver envios pendentes ou uma pasta/arquivo em uso, a ação recusa a parada. Feche editores e terminais posicionados dentro do Drive e tente novamente. Isso não cria um bloqueio global ao desligamento do computador: o sistema operacional ainda pode encerrar a sessão ou desligar.
-
-## Internet ausente e cópias offline
-
-O cache VFS não é um mecanismo de fixação permanente. Ele pode conter apenas trechos de um arquivo, e a disponibilidade das pastas também depende de metadados. Não é seguro prometer que uma conta inteira ou um arquivo acessado anteriormente estarão disponíveis offline após reiniciar.
-
-Use **Baixar cópia local** para uma cópia completa e independente de uma pasta ou arquivo específico. O download cria um diretório novo, sem substituir trabalhos locais existentes. Documentos Google são exportados para formatos usuais quando o backend permite. Espere a conclusão antes de ficar sem internet. **Alterações feitas nessa cópia não voltam automaticamente à nuvem.** Não há sincronização bidirecional offline automática neste pacote.
-
-O cache interno não deve ser copiado como se fosse um conjunto de arquivos completos nem apagado para “resolver” uma fila. Para contas novas, ele fica em `~/.local/share/mint-drive-data/CONTA/cache`, fora da pasta genérica de limpeza de cache. Contas da versão anterior mantêm seu caminho antigo para não perder a associação dos envios pendentes.
-
-## Atualizar a versão anterior e reconectar
-
-Execute o novo instalador usando o mesmo usuário do Mint. Ele preserva arquivos de credenciais, diretórios de cache e caminhos de montagem existentes. Montagens que já estavam ativas continuam em execução; o novo serviço será usado no próximo início da conta. Isso evita interromper gravações abertas durante a atualização. Ícones antigos que já estejam executando podem permanecer até encerrar a sessão.
-
-Se quiser aplicar o novo serviço imediatamente, feche seus arquivos, use **Desmontar com segurança** e depois **Iniciar montagem**. Se a fila não esvaziar, consulte a atividade; não apague o cache nem force a desmontagem.
-
-**Reconectar conta** abre um login temporário e compara o identificador Google e a raiz com os dados originais antes de substituir o token. Se você escolher outra conta, a substituição é recusada, preservando o perfil/cache antigo. Para um login diferente, use Adicionar conta.
-
-Na versão antiga não havia registro da identidade Google. Se o token antigo ainda funcionar, a identidade é obtida antes da reconexão. Se ele já estiver inválido, o aplicativo não tem prova de que uma nova autenticação corresponde ao cache antigo. Nesse caso, conserva tudo e orienta criar um perfil novo; a recuperação dos envios antigos exige análise específica. Esse limite evita enviar dados de uma conta para outra por engano.
-
-## Organização e comandos de diagnóstico
-
-O programa fica em `~/.local/share/mint-drive`; os perfis e tokens, em `~/.config/mint-drive/CONTA`. Esses arquivos são privados do usuário. O controle local novo utiliza um socket Unix por conta dentro da sessão, com diretório privado e senha adicional; não abre uma porta de rede. O serviço de usuário inicia ao entrar na sessão. Ele não habilita `linger` nem configura um servidor que opere após o logout.
-
-Para consultar uma conta pelo terminal:
+O guia completo é instalado junto com o aplicativo. Para consultar o guia e os fontes sem instalar, extraia-os para uma pasta nova:
 
 ```bash
-python3 ~/.local/share/mint-drive/mint_drive.py status pessoal
-python3 ~/.local/share/mint-drive/mint_drive.py diagnostics pessoal
+bash instalar_google_drive_mint.sh --lang pt --extract mint-drive-fontes
 ```
 
-Para acrescentar ou reconectar uma conta pelo terminal:
+Para abrir novamente o assistente pelo terminal, execute `python3 ~/.local/share/mint-drive/mint_drive.py manage`. O guia instalado fica em `~/.local/share/mint-drive/LEIA-ME_Mint_Drive.md`. Para desativar o serviço de uma unidade já desmontada, use `systemctl --user disable mint-drive@pessoal.service`, substituindo `pessoal` pelo nome curto. Para reativar, troque `disable` por `enable`.
 
-```bash
-python3 ~/.local/share/mint-drive/mint_drive.py add
-python3 ~/.local/share/mint-drive/mint_drive.py reconnect pessoal
-```
+## Privacidade
 
-Se uma conta não montar, consulte Diagnóstico. Token inválido pode exigir reconexão; diretório local não vazio exige mover manualmente esses arquivos para outra pasta. O aplicativo nunca monta deliberadamente por cima de arquivos locais. A pasta vazia subjacente fica sem permissão de escrita enquanto protegida; isso reduz gravações acidentais após a desmontagem. Não mude permissões da pasta enquanto o Drive estiver montado.
+Os perfis e tokens ficam em `~/.config/mint-drive/`. Não envie ao Git arquivos de configuração da conta, caches, pastas montadas, arquivos JSON de credenciais, segredos OAuth ou relatórios sem revisão. O diagnóstico pode conter nomes e caminhos de arquivos.
 
-Os relatórios omitem linhas que aparentam conter credenciais, mas podem mostrar nomes e caminhos de arquivos. Revise o diagnóstico antes de compartilhá-lo.
+## Desenvolvimento
 
-Para impedir a montagem automática de uma conta no login, desative a abertura automática do Mint Drive em Configurações, desmonte a conta pelo painel e execute:
-
-```bash
-systemctl --user disable mint-drive@pessoal.service
-```
-
-Isso preserva o perfil, o cache e os dados remotos. Para voltar a ativá-lo no login, use `systemctl --user enable mint-drive@pessoal.service`. O botão Iniciar monta a conta na sessão atual. Abrir o Mint Drive em um novo processo também tenta montar todas as contas configuradas. Não há exclusão automática de contas/cache nem desinstalação destrutiva.
-
-## Limites e validação
-
-O Rclone não implementa todos os comportamentos do cliente oficial. Não há ícones individuais de sincronização no Nemo, fixação offline bidirecional equivalente, resolução inteligente de conflitos de dois computadores nem garantia de que um arquivo aberto por longo tempo já tenha sido enviado. Não use a montagem como disco de bancos de dados ativos, imagens de máquinas virtuais ou arquivos científicos abertos simultaneamente por processos que dependam de bloqueios distribuídos.
-
-Foram executados testes unitários de isolamento, erros de configuração, migração, preservação de cache, travas, fila, reconexão com identidade errada, proteção de caminhos e estados do painel. Também foram realizados oito cenários com o Rclone 1.76.1 real, VFS Full e backend local via WebDAV: leitura/escrita, envio, isolamento, renomeação/exclusão, autenticação, upload em andamento, falha de backend/recuperação e reinício com pendência.
-
-O executor não disponibilizou FUSE nem sockets Unix para esses testes. A integração real foi executada explicitamente por TCP local autenticado; isso não valida o transporte Unix usado pelo aplicativo. Testes gráficos dependentes de display foram marcados como não executados. Não houve autenticação em conta Google do usuário nem teste completo em um Mint instalado. O pré-teste do instalador existe para verificar os componentes locais no destino, e a criação de cada conta valida acesso e identidade no Google antes de ativá-la.
-
-O pacote de auditoria inclui fontes e testes. Para extrair os fontes do próprio instalador sem instalar, baixar programas ou usar sudo:
-
-```bash
-bash instalar_google_drive_mint.sh --extract ./mint-drive-fontes
-```
-
-A extração exige uma pasta nova. Esse comando é útil para revisão; a instalação normal continua sendo apenas o primeiro comando deste guia.
-
-## Fontes primárias
-
-- [Rclone mount e cache VFS](https://rclone.org/commands/rclone_mount/)
-- [Backend Google Drive e OAuth](https://rclone.org/drive/)
-- [API de controle remoto e segurança](https://rclone.org/rc/)
-- [Google Drive API: about.get](https://developers.google.com/workspace/drive/api/reference/rest/v3/about/get)
-- [Google Drive API: identidade User](https://developers.google.com/workspace/drive/api/reference/rest/v3/User)
-MINT_DRIVE_GUIDE_SOURCE
+O Mint Drive foi desenvolvido com a ajuda do GPT-6.2 Sol.
+MINT_DRIVE_PT_GUIDE
+fi
 
 cat > "$MINT_DRIVE_STAGE/google-drive.svg" <<'MINT_DRIVE_GOOGLE_ICON'
 <svg width="800" height="741.3696" fill="none" xmlns="http://www.w3.org/2000/svg" xmlns:svg="http://www.w3.org/2000/svg">
@@ -2331,11 +2423,11 @@ if [[ ${1:-} == '--extract' ]]; then
     cp -- "$MINT_DRIVE_STAGE/mint_drive.py" "$MINT_DRIVE_STAGE/mint_drive_gui.py" \
        "$MINT_DRIVE_STAGE/mint_drive_selfcheck.py" "$MINT_DRIVE_STAGE/LEIA-ME_Mint_Drive.md" \
        "$MINT_DRIVE_STAGE/google-drive.svg" "$2/"
-    printf 'Fontes extraídos para: %s\nNenhum programa foi instalado.\n' "$2"
+    message "Fontes extraídos em $2" "Sources extracted to $2"
     exit 0
 fi
-printf '\n%s\n' '=== Mint Drive 2.1 — instalação e atualização ===' 'Dependências ausentes serão instaladas pelo APT; as contas continuam privadas deste usuário.'
-MINT_DRIVE_REQUIRED=(fuse3 curl ca-certificates python3 python3-gi gir1.2-gtk-3.0 xdg-utils psmisc)
+message 'Mint Drive 2.2 · Instalação e atualização' 'Mint Drive 2.2 · Install or update'
+MINT_DRIVE_REQUIRED=(fuse3 curl ca-certificates python3 python3-gi gir1.2-gtk-3.0 xdg-utils xdg-user-dirs psmisc)
 MINT_DRIVE_MISSING=()
 for package in "${MINT_DRIVE_REQUIRED[@]}"; do
     if [[ $(dpkg-query -W -f='${Status}' "$package" 2>/dev/null) != 'install ok installed' ]]; then
@@ -2343,60 +2435,66 @@ for package in "${MINT_DRIVE_REQUIRED[@]}"; do
     fi
 done
 if (( ${#MINT_DRIVE_MISSING[@]} )); then
-    command -v sudo >/dev/null || { printf 'Dependências ausentes: %s\n' "${MINT_DRIVE_MISSING[*]}" >&2; exit 1; }
+    command -v sudo >/dev/null || { message 'Instale sudo para obter as dependências.' 'Install sudo for missing dependencies.'  >&2; exit 1; }
     sudo apt-get update
     sudo apt-get install -y --no-remove "${MINT_DRIVE_MISSING[@]}"
     if apt-cache show gir1.2-ayatanaappindicator3-0.1 >/dev/null 2>&1; then
         if ! sudo apt-get install -y --no-remove gir1.2-ayatanaappindicator3-0.1; then
-            printf '%s\n' 'Indicador Ayatana indisponível. O painel continuará acessível e tentará a bandeja alternativa.'
+            message 'Indicador Ayatana indisponível. O painel continuará acessível e tentará a bandeja alternativa.' 'Ayatana is unavailable. Mint Drive will try the fallback tray.'
         fi
     fi
 else
-    printf '%s\n' 'Dependências obrigatórias já instaladas. Pulando a etapa do APT.'
+    message 'Dependências obrigatórias já instaladas. Pulando a etapa do APT.' 'Required dependencies already installed. Skipping APT.'
 fi
 /usr/bin/python3 - <<'MINT_DRIVE_VERIFY_PYTHON'
+import os
+en = os.environ.get("MINT_DRIVE_LANG") == "en"
 import sys
 if sys.version_info < (3, 10):
-    raise SystemExit('É necessário Python 3.10 ou mais novo (Mint com base Ubuntu 22.04 ou posterior).')
+    raise SystemExit(('Python 3.10 or newer is required.' if en else 'É necessário Python 3.10 ou mais novo (Mint com base Ubuntu 22.04 ou posterior).'))
 import gi
 gi.require_version('Gtk','3.0')
 from gi.repository import Gtk
-print('Python e GTK disponíveis.')
+print(('Python and GTK are available.' if en else 'Python e GTK disponíveis.'))
 MINT_DRIVE_VERIFY_PYTHON
 case "$(uname -m)" in
     x86_64|amd64) MINT_DRIVE_ARCH=amd64 ;;
     aarch64|arm64) MINT_DRIVE_ARCH=arm64 ;;
-    *) printf '%s\n' 'Arquitetura não contemplada: este pacote aceita x86-64 e ARM64.' >&2; exit 1 ;;
+    *) message 'Arquitetura não contemplada: este pacote aceita x86-64 e ARM64.' 'Supported architectures are x86-64 and ARM64.' >&2; exit 1 ;;
 esac
 MINT_DRIVE_ARCHIVE="rclone-${RCLONE_RELEASE}-linux-${MINT_DRIVE_ARCH}.zip"
 MINT_DRIVE_URL="https://downloads.rclone.org/${RCLONE_RELEASE}"
-printf '\nBaixando Rclone %s do servidor oficial...\n' "$RCLONE_RELEASE"
+message "Baixando Rclone $RCLONE_RELEASE…" "Downloading Rclone $RCLONE_RELEASE…"
 curl --fail --show-error --silent --location --retry 3 --connect-timeout 15 --max-time 300 \
     --proto '=https' --tlsv1.2 "$MINT_DRIVE_URL/$MINT_DRIVE_ARCHIVE" -o "$MINT_DRIVE_STAGE/rclone.zip"
 curl --fail --show-error --silent --location --retry 3 --connect-timeout 15 --max-time 60 \
     --proto '=https' --tlsv1.2 "$MINT_DRIVE_URL/SHA256SUMS" -o "$MINT_DRIVE_STAGE/SHA256SUMS"
 /usr/bin/python3 - "$MINT_DRIVE_STAGE" "$MINT_DRIVE_ARCHIVE" <<'MINT_DRIVE_VERIFY_DOWNLOAD'
+import os
+en = os.environ.get("MINT_DRIVE_LANG") == "en"
 from pathlib import Path
 import hashlib,re,sys,zipfile
 stage=Path(sys.argv[1]); name=sys.argv[2]
 entries=[line.split() for line in (stage/'SHA256SUMS').read_text().splitlines()]
 matches=[line[0].lower() for line in entries if len(line)==2 and line[1].lstrip('*')==name and re.fullmatch(r'[A-Fa-f0-9]{64}',line[0])]
 if len(matches)!=1:
-    raise SystemExit('Não foi possível identificar o SHA-256 oficial. Instalação interrompida.')
+    raise SystemExit(('Official SHA-256 unavailable. Installation stopped.' if en else 'Não foi possível identificar o SHA-256 oficial. Instalação interrompida.'))
 archive=stage/'rclone.zip'
 actual=hashlib.sha256(archive.read_bytes()).hexdigest()
 if actual!=matches[0]:
-    raise SystemExit('SHA-256 diferente do manifesto oficial. O binário não será executado.')
+    raise SystemExit(('Checksum mismatch. Installation stopped.' if en else 'SHA-256 diferente do manifesto oficial. O binário não será executado.'))
 # Extract only the known executable, never arbitrary paths from a zip.
 member=name[:-4]+'/rclone'
 with zipfile.ZipFile(archive) as bundle:
     (stage/'rclone').write_bytes(bundle.read(member))
 (stage/'rclone').chmod(0o700)
-print('SHA-256 do Rclone validado.')
+print(('Rclone SHA-256 verified.' if en else 'SHA-256 do Rclone validado.'))
 MINT_DRIVE_VERIFY_DOWNLOAD
 "$MINT_DRIVE_STAGE/rclone" version
 "$MINT_DRIVE_STAGE/rclone" mount --help > "$MINT_DRIVE_STAGE/mount-help.txt"
 /usr/bin/python3 - "$MINT_DRIVE_STAGE" <<'MINT_DRIVE_VERIFY_SOURCE'
+import os
+en = os.environ.get("MINT_DRIVE_LANG") == "en"
 from pathlib import Path
 import sys
 stage=Path(sys.argv[1])
@@ -2405,11 +2503,11 @@ for filename in ('mint_drive.py','mint_drive_gui.py','mint_drive_selfcheck.py'):
 help_text=(stage/'mount-help.txt').read_text()
 for flag in ('--vfs-cache-min-free-space','--vfs-cache-mode','--devname'):
     if flag not in help_text:
-        raise SystemExit('A versão baixada não oferece a opção necessária: '+flag)
-print('Fontes e capacidades essenciais verificados.')
+        raise SystemExit(('Required option missing: ' if en else 'A versão baixada não oferece a opção necessária: ')+flag)
+print(('Source files and required features verified.' if en else 'Fontes e capacidades essenciais verificados.'))
 MINT_DRIVE_VERIFY_SOURCE
-printf '\n%s\n' 'Verificando FUSE, cache e comunicação local com arquivos descartáveis...'
+message 'Verificando FUSE, cache e comunicação local com arquivos descartáveis...' 'Testing FUSE, cache and local control with temporary files…'
 timeout --foreground 100s /usr/bin/python3 "$MINT_DRIVE_STAGE/mint_drive_selfcheck.py" "$MINT_DRIVE_STAGE/rclone"
 /usr/bin/python3 "$MINT_DRIVE_STAGE/mint_drive.py" install "$MINT_DRIVE_STAGE"
-printf '\n%s\n' 'Abra Mint Drive no menu do Mint. Para adicionar outra conta, use Adicionar conta Google no painel.'
+message 'Abra Mint Drive no menu do Mint. Para adicionar outra conta, use Adicionar conta Google no painel.' 'Open Mint Drive from the Mint menu. Choose Add Google account for additional accounts.'
 /usr/bin/python3 "$HOME/.local/share/mint-drive/mint_drive.py" manage
