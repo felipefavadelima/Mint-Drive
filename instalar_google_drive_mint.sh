@@ -589,6 +589,33 @@ def account_status(slug):
         return value
 
 
+def recent_uploads(slug):
+    transfers = rc(slug, "core/transferred", timeout=2).get("transferred") or []
+    result = []
+    for item in transfers:
+        name = item.get("name")
+        if (not isinstance(name, str) or not name or item.get("error") or item.get("checked")
+                or not str(item.get("dstFs", "")).startswith("drive:")):
+            continue
+        try:
+            completed = dt.datetime.fromisoformat(item["completed_at"])
+            if completed.tzinfo is None or completed.year == 1:
+                continue
+        except (KeyError, TypeError, ValueError):
+            continue
+        result.append((completed, slug, name))
+    return result
+
+
+def latest_uploads(transfers, limit=5):
+    latest = {}
+    for completed, slug, name in transfers:
+        key = (slug, name)
+        if key not in latest or completed > latest[key]:
+            latest[key] = completed
+    return tuple(sorted(latest, key=latest.__getitem__, reverse=True)[:limit])
+
+
 def activity_text(slug):
     current = rc(slug, "core/stats").get("transferring") or []
     done = rc(slug, "core/transferred").get("transferred") or []
@@ -896,9 +923,26 @@ def desktop_directory():
     return path
 
 
-def google_drive_icon():
+def google_drive_icon(transferring=False):
+    filename = "google-drive-sync.svg" if transferring else "google-drive.svg"
+    icon = APP / filename
+    return str(icon) if icon.is_file() else ("emblem-synchronizing" if transferring else "folder-remote")
+
+
+def install_transfer_icon():
     icon = APP / "google-drive.svg"
-    return str(icon) if icon.is_file() else "folder-remote"
+    if not icon.is_file():
+        return
+    base, closing, _ = icon.read_text(encoding="utf-8").rpartition("</svg>")
+    if not closing:
+        return
+    badge = (
+        '<circle cx="632" cy="573" r="157" fill="#1558b0" stroke="#fff" stroke-width="29"/>'
+        '<path fill="none" stroke="#fff" stroke-width="33" stroke-linecap="round" '
+        'stroke-linejoin="round" d="M557 569a77 77 0 0 1 127-58l21 21m0-49v49h-49'
+        'M707 578a77 77 0 0 1-127 58l-21-21m0 49v-49h49"/>'
+    )
+    atomic_write(APP / "google-drive-sync.svg", base + badge + "</svg>\n", 0o644)
 
 
 def autostart_enabled():
@@ -1051,6 +1095,7 @@ def install_program(source):
         icon_source = source / "google-drive.svg"
         if icon_source.is_file():
             atomic_write(APP / "google-drive.svg", icon_source.read_bytes(), 0o644)
+        install_transfer_icon()
         entry = "[Desktop Entry]\nType=Application\nName=Mint Drive\nComment=Gerenciar contas Google Drive\nExec=" + cmd + "\nIcon=" + google_drive_icon() + "\nTerminal=false\nCategories=Network;\nStartupNotify=true\n"
         atomic_write(HOME / ".local/share/applications/mint-drive.desktop", entry)
         autostart_path = HOME / ".config/autostart/mint-drive.desktop"
@@ -1212,6 +1257,7 @@ class MintDriveApplication(Gtk.Application):
         self.account_menu_labels = {}
         self.account_menu_actions = {}
         self.menu_signature = None
+        self.recent_uploads = ()
         self.buttons = []
         self._initial_command = True
         self._poll_timer = None
@@ -1411,7 +1457,7 @@ class MintDriveApplication(Gtk.Application):
                 self.legacy_icon.set_title("Mint Drive")
                 self.legacy_icon.set_tooltip_text("Mint Drive — Gerenciar contas Google")
                 self.legacy_icon.set_visible(True)
-                self.legacy_icon.connect("activate", lambda *_: self.activate())
+                self.legacy_icon.connect("activate", lambda icon: self._popup_legacy(icon, 0, Gtk.get_current_event_time()))
                 self.legacy_icon.connect("popup-menu", self._popup_legacy)
             except Exception:
                 self.legacy_icon = None
@@ -1465,8 +1511,8 @@ class MintDriveApplication(Gtk.Application):
         return item
 
     def _rebuild_tray(self):
-        # Rebuild only when accounts are added/removed/renamed, not every poll.
-        signature = tuple((slug, info.get("label", slug)) for slug, info in sorted(self.accounts.items()))
+        accounts = tuple((slug, info.get("label", slug)) for slug, info in sorted(self.accounts.items()))
+        signature = (accounts, self.recent_uploads)
         if signature == self.menu_signature:
             return
         self.menu_signature = signature
@@ -1497,6 +1543,18 @@ class MintDriveApplication(Gtk.Application):
             ):
                 account_actions.append(self._tray_item(submenu, label, callback))
             self.account_menu_actions[slug] = account_actions
+        self.tray_menu.append(Gtk.SeparatorMenuItem())
+        self._tray_item(self.tray_menu, "Últimos arquivos enviados")
+        for slug, name in self.recent_uploads:
+            account = self.accounts[slug].get("label", slug)
+            filename = pathlib.PurePosixPath(name).name
+            filename = "".join(ch if ch.isprintable() else " " for ch in filename)
+            if len(filename) > 72:
+                filename = filename[:69] + "…"
+            item = self._tray_item(self.tray_menu, f"{filename} · {account}")
+            item.set_tooltip_text(name)
+        if not self.recent_uploads:
+            self._tray_item(self.tray_menu, "Nenhum envio recente registrado")
         self.tray_menu.append(Gtk.SeparatorMenuItem())
         self._tray_item(self.tray_menu, "Sair do indicador (manter montagens)", lambda *_: self._quit_requested())
         self.tray_menu.show_all()
@@ -1765,6 +1823,7 @@ class MintDriveApplication(Gtk.Application):
             error = None
             accounts = []
             statuses = {}
+            transfers = []
             try:
                 accounts = core.list_accounts()
                 for account in accounts:
@@ -1778,13 +1837,18 @@ class MintDriveApplication(Gtk.Application):
                             "message": "Não foi possível consultar o estado",
                             "detail": str(exc), "online": None,
                         }
+                    if statuses[slug].get("mounted"):
+                        try:
+                            transfers.extend(core.recent_uploads(slug))
+                        except (core.DriveError, OSError):
+                            pass
             except Exception as exc:
                 error = str(exc)
-            GLib.idle_add(self._poll_finished, accounts, statuses, error)
+            GLib.idle_add(self._poll_finished, accounts, statuses, error, core.latest_uploads(transfers))
         threading.Thread(target=worker, daemon=True).start()
         return True
 
-    def _poll_finished(self, accounts, statuses, error):
+    def _poll_finished(self, accounts, statuses, error, recent_uploads=()):
         self.poll_busy = False
         if self.shutting_down:
             return False
@@ -1793,6 +1857,7 @@ class MintDriveApplication(Gtk.Application):
             return False
         self.accounts = {item["slug"]: item for item in accounts}
         self.statuses = statuses
+        self.recent_uploads = recent_uploads
         existing = {row[0]: row.iter for row in self.model}
         for slug in list(existing):
             if slug not in self.accounts:
@@ -1839,8 +1904,10 @@ class MintDriveApplication(Gtk.Application):
                 item.set_sensitive(slug not in self.running_actions)
             attention |= status.get("state") in ("error", "warning", "offline", "failed", "blocked")
             active |= bool(status.get("queued") or status.get("uploading"))
-        icon = "dialog-warning" if attention else "emblem-synchronizing" if active else core.google_drive_icon()
-        summary = "Mint Drive — " + ("verificar avisos" if attention else "transferências em andamento" if active else "painel de contas")
+        icon = core.google_drive_icon(transferring=True) if active else ("dialog-warning" if attention else core.google_drive_icon())
+        summary = "Mint Drive — " + ("envios em andamento ou na fila" if active else "painel de contas")
+        if attention:
+            summary += " · verificar avisos"
         if self.indicator is not None:
             try:
                 self.indicator.set_icon_full(icon, summary)
