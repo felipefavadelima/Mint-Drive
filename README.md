@@ -4,6 +4,16 @@
 
 É um projeto independente, baseado no Rclone e sem vínculo com o Google. A semelhança está no fluxo de trabalho. Para uso offline, o Mint Drive oferece cópias locais independentes. Edições feitas nessas cópias ficam no computador e precisam ser enviadas manualmente se você quiser atualizar a versão na nuvem.
 
+## Capturas de tela
+
+**Painel de contas** com perfis fictícios, status de conexão, cache e fila de envios.
+
+![Painel do Mint Drive com duas contas fictícias](docs/screenshots/painel.png)
+
+**Configurações** de início automático e exibição dos atalhos.
+
+![Configurações do Mint Drive com as opções de início automático e atalhos](docs/screenshots/configuracoes.png)
+
 ## 1. Instale no Linux Mint
 
 Use uma sessão gráfica do Mint com systemd de usuário. O instalador oferece suporte a x86-64 e ARM64 e precisa de internet, Python 3.10 ou posterior, GTK 3 e FUSE 3. Abra o Terminal na pasta do repositório e rode como seu usuário normal:
