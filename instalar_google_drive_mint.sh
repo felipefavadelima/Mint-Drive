@@ -462,6 +462,16 @@ def safe_stop(slug):
         return "Conta desmontada após verificar a fila. Arquivos locais de cache preservados."
 
 
+def stop_all_accounts():
+    failures = []
+    for account in list_accounts():
+        try:
+            safe_stop(account["slug"])
+        except (DriveError, OSError) as exc:
+            failures.append(f"{account['label']}: {exc}")
+    return failures
+
+
 def start_account(slug):
     with lock_file(BASE / valid_slug(slug) / ".operation.lock"):
         return _start_account(slug)
@@ -1204,7 +1214,7 @@ cat > "$MINT_DRIVE_STAGE/mint_drive_gui.py" <<'MINT_DRIVE_GUI_SOURCE'
 The storage and credential operations live in mint_drive.py. Every potentially
 blocking core call is made from a worker thread; only GTK updates run on GTK's
 main thread. The application never interprets an empty queue as cloud-wide
-synchronization, and closing the indicator does not stop account services.
+synchronization. The tray exit action safely stops account services.
 """
 from __future__ import annotations
 
@@ -1556,15 +1566,47 @@ class MintDriveApplication(Gtk.Application):
         if not self.recent_uploads:
             self._tray_item(self.tray_menu, "Nenhum envio recente registrado")
         self.tray_menu.append(Gtk.SeparatorMenuItem())
-        self._tray_item(self.tray_menu, "Sair do indicador (manter montagens)", lambda *_: self._quit_requested())
+        self._tray_item(self.tray_menu, "Sair do indicador e desmontar unidades",
+                        lambda *_: self._quit_requested(unmount=True))
         self.tray_menu.show_all()
 
-    def _quit_requested(self):
+    def _quit_requested(self, unmount=False):
+        if "__shutdown__" in self.running_actions:
+            return
         if self.running_actions:
             self._message("Há uma operação deste painel em andamento. Aguarde sua conclusão antes de sair. "
                           "Você pode minimizar a janela; as transferências das contas continuam.", warning=True)
             return
-        self.quit()
+        if not unmount:
+            self.quit()
+            return
+        self.running_actions["__shutdown__"] = "Desmontando unidades"
+        self.operation_label.set_text("Verificando envios e desmontando as unidades…")
+        self._update_details()
+        self._update_tray_state()
+
+        def worker():
+            try:
+                failures = core.stop_all_accounts()
+            except Exception as exc:
+                failures = [str(exc) or type(exc).__name__]
+            GLib.idle_add(self._finish_exit, failures)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _finish_exit(self, failures):
+        self.running_actions.pop("__shutdown__", None)
+        if self.shutting_down:
+            return False
+        if not failures:
+            self.quit()
+            return False
+        self.operation_label.set_text("Não foi possível desmontar todas as unidades.")
+        self.activate()
+        self._update_tray_state()
+        self._message("O indicador continua aberto. Confira as contas que não puderam ser desmontadas:\n\n"
+                      + "\n".join(failures), warning=True)
+        return False
 
     def _selected_slug(self):
         model, treeiter = self.tree.get_selection().get_selected()
@@ -1573,7 +1615,8 @@ class MintDriveApplication(Gtk.Application):
     def _update_details(self):
         slug = self._selected_slug()
         for button in self.buttons:
-            button.set_sensitive(bool(slug) and slug not in self.running_actions)
+            button.set_sensitive(bool(slug) and slug not in self.running_actions
+                                 and "__shutdown__" not in self.running_actions)
         if not slug:
             self.detail_label.set_text("Selecione uma conta. Use Adicionar conta Google para conectar outra conta.")
             self.path_label.set_text("")
@@ -1593,6 +1636,8 @@ class MintDriveApplication(Gtk.Application):
             self._action(slug, title, operation, **kwargs)
 
     def _action(self, slug, title, operation, show_success=False, text_title=None):
+        if "__shutdown__" in self.running_actions:
+            return
         if slug in self.running_actions:
             self._message("Já existe uma operação em andamento para esta conta.")
             return
@@ -1634,7 +1679,7 @@ class MintDriveApplication(Gtk.Application):
         # Global operations are short launches (terminal or browser), but they
         # remain off the GTK thread in case the desktop launcher blocks.
         key = "__global__"
-        if key in self.running_actions:
+        if key in self.running_actions or "__shutdown__" in self.running_actions:
             return
         self.running_actions[key] = title
         self.operation_label.set_text(title + "…")
@@ -1901,7 +1946,7 @@ class MintDriveApplication(Gtk.Application):
             parent.set_label(self.accounts[slug].get("label", slug) + " — " + message)
             state_item.set_tooltip_text(status.get("detail", ""))
             for item in self.account_menu_actions.get(slug, ()):
-                item.set_sensitive(slug not in self.running_actions)
+                item.set_sensitive(slug not in self.running_actions and "__shutdown__" not in self.running_actions)
             attention |= status.get("state") in ("error", "warning", "offline", "failed", "blocked")
             active |= bool(status.get("queued") or status.get("uploading"))
         icon = core.google_drive_icon(transferring=True) if active else ("dialog-warning" if attention else core.google_drive_icon())
@@ -2135,7 +2180,7 @@ A opção de lixeira do Drive permanece habilitada. Excluir pela montagem é uma
 
 A verificação de conexão é periódica, não contínua. O painel evita a expressão “todos os arquivos sincronizados”, que seria mais forte do que a informação disponível. Erros históricos do Rclone não são tratados, por si só, como um erro atual permanente.
 
-Fechar o indicador não interrompe os serviços. **Desmontar com segurança** verifica a fila, espera o intervalo de envio e pede uma desmontagem normal ao kernel. Se houver envios pendentes ou uma pasta/arquivo em uso, a ação recusa a parada. Feche editores e terminais posicionados dentro do Drive e tente novamente. Isso não cria um bloqueio global ao desligamento do computador: o sistema operacional ainda pode encerrar a sessão ou desligar.
+**Sair do indicador e desmontar unidades** aplica a desmontagem segura a todas as contas. Se alguma falhar, o indicador continua aberto e mostra quais precisam de atenção. Fechar apenas a janela do painel mantém as montagens. **Desmontar com segurança** verifica a fila, espera o intervalo de envio e pede uma desmontagem normal ao kernel. Se houver envios pendentes ou uma pasta/arquivo em uso, a ação recusa a parada. Feche editores e terminais posicionados dentro do Drive e tente novamente. Isso não cria um bloqueio global ao desligamento do computador: o sistema operacional ainda pode encerrar a sessão ou desligar.
 
 ## Internet ausente e cópias offline
 
